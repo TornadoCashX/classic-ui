@@ -117,6 +117,9 @@
         :withdraw-type="withdrawType"
         :eth-to-receive="ethToReceive"
       />
+      <p v-if="withdrawType === 'relayer' && quoteStatus === 'error'" class="help is-danger">
+        {{ quoteError }}
+      </p>
       <b-tooltip
         class="is-block"
         :label="`${$t(tooltipText)}`"
@@ -131,7 +134,9 @@
           :expanded="isLoading"
           :class="{ 'slide-animation-active': isLoading }"
           :disabled="isWithdrawalButtonDisable"
-          :loading="isLoadingRelayers || isLoading"
+          :loading="
+            isLoadingRelayers || isLoading || (withdrawType === 'relayer' && quoteStatus === 'quoting')
+          "
           data-test="button_start_withdraw"
           @click="onWithdraw"
         >
@@ -190,6 +195,7 @@ export default {
   computed: {
     ...mapState('application', ['note', 'withdrawType', 'ethToReceive']),
     ...mapState('relayer', ['isLoadingRelayers']),
+    ...mapState('fees', ['quoteStatus', 'quoteError']),
     ...mapGetters('txHashKeeper', ['txExplorerUrl']),
     ...mapGetters('application', ['isNotEnoughTokens', 'selectedStatisticCurrency']),
     ...mapGetters('metamask', ['networkConfig', 'netId', 'isLoggedIn']),
@@ -248,6 +254,7 @@ export default {
         !!this.error.type ||
         this.hasErrorNote ||
         (this.withdrawType === 'relayer' && !this.selectedRelayer) ||
+        (this.withdrawType === 'relayer' && this.quoteStatus === 'quoting') ||
         !this.isValidAddress
       )
     },
@@ -266,7 +273,8 @@ export default {
       return this.networkConfig.tokens
     },
     shouldShowTotal() {
-      return this.isValidAddress && !this.isWithdrawDisabled
+      const relayerQuoteFailed = this.withdrawType === 'relayer' && this.quoteStatus === 'error'
+      return this.isValidAddress && !this.isWithdrawDisabled && !relayerQuoteFailed
     },
     shouldShowRelayerTotal() {
       return this.withdrawType === 'relayer' && this.shouldShowTotal
@@ -299,6 +307,9 @@ export default {
 
         try {
           this.$store.dispatch('loading/enable', { message: this.$t('gettingTheNoteData') })
+          // A changed (or cleared) note must never leave the previous note's
+          // quote displayable or usable.
+          this.$store.dispatch('fees/invalidateWithdrawalQuote')
           this.isSpent = false
           this.depositsPast = null
           this.depositTxHash = null

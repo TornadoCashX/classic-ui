@@ -1,11 +1,11 @@
 /* eslint-disable no-console */
 import BN from 'bignumber.js'
 import { hexToNumber, numberToHex } from 'web3-utils'
-import { SnackbarProgrammatic as Snackbar, DialogProgrammatic as Dialog } from 'buefy'
+import { SnackbarProgrammatic as Snackbar } from 'buefy'
 
 import { PROVIDERS } from '@/constants'
 import networkConfig from '@/networkConfig'
-import { walletConnectConnector } from '@/services'
+import { getInjectedWalletRegistry } from '@/services/injectedWallets'
 
 const { toChecksumAddress } = require('web3-utils')
 
@@ -17,16 +17,15 @@ const state = () => {
     ethAccount: null,
     providerConfig: {},
     providerName: null,
+    discoveredWallets: [],
+    selectedWalletUuid: null,
+    selectedWalletRdns: null,
     isInitialized: false,
-    isReconnecting: false,
     mismatchNetwork: false
   }
 }
 
 const getters = {
-  isWalletConnect(state) {
-    return state.providerConfig.name === 'WalletConnect'
-  },
   isPartialSupport(state) {
     return state.providerConfig.isPartialSupport
   },
@@ -48,26 +47,29 @@ const getters = {
   nativeCurrency(state) {
     return networkConfig[`netId${state.netId}`].nativeCurrency
   },
+  selectedWallet(state) {
+    return (
+      state.discoveredWallets.find((wallet) => wallet.uuid === state.selectedWalletUuid) ||
+      state.discoveredWallets.find((wallet) => wallet.rdns === state.selectedWalletRdns) ||
+      null
+    )
+  },
   networkConfig(state) {
     const conf = networkConfig[`netId${state.netId}`]
     return conf || networkConfig.netId1
   },
-  getEthereumProvider: (state, getters) => (netId) => {
-    switch (state.providerName) {
-      case 'walletConnect':
-        return walletConnectConnector(netId || getters.netId)
-      case 'metamask':
-      case 'trustwallet':
-      case 'imtoken':
-      case 'alphawallet':
-      case 'generic':
-      default:
-        if (window.ethereum) {
-          return window.ethereum
-        } else {
-          throw new Error(this.app.i18n.t('networkDoesNotHaveEthereumProperty'))
-        }
+  getEthereumProvider: (state) => (selection = {}) => {
+    const wallet = getInjectedWalletRegistry().find({
+      uuid: selection.uuid || state.selectedWalletUuid,
+      rdns: selection.rdns || state.selectedWalletRdns
+    })
+    if (wallet) return wallet.provider
+
+    if (selection.uuid || selection.rdns || state.selectedWalletUuid || state.selectedWalletRdns) {
+      throw new Error('Selected browser wallet is unavailable. Please reconnect it.')
     }
+
+    throw new Error('No EIP-1193 browser wallet is available.')
   },
   isLoggedIn: (state, getters) => {
     return !!state.providerName && getters.hasEthAccount
@@ -84,9 +86,6 @@ const mutations = {
 
     state.netId = netId
   },
-  SET_RECONNECTING(state, bool) {
-    state.isReconnecting = bool
-  },
   SET_MISMATCH_NETWORK(state, payload) {
     state.mismatchNetwork = payload
   },
@@ -98,16 +97,83 @@ const mutations = {
   },
   SET_PROVIDER_NAME(state, providerName) {
     state.providerName = providerName
-    state.providerConfig = PROVIDERS[providerName]
+    state.providerConfig = PROVIDERS[providerName] || {}
     window.localStorage.setItem('provider', providerName)
+  },
+  SET_DISCOVERED_WALLETS(state, wallets) {
+    // Never put EIP-1193 provider instances into Vuex or persisted storage.
+    state.discoveredWallets = (wallets || []).map(({ uuid, name, icon, rdns }) => ({
+      uuid,
+      name,
+      icon,
+      rdns
+    }))
+  },
+  SELECT_INJECTED_WALLET(state, selection) {
+    state.selectedWalletUuid = selection?.uuid || null
+    state.selectedWalletRdns = selection?.rdns || null
+
+    if (state.selectedWalletUuid) {
+      window.localStorage.setItem('walletUuid', state.selectedWalletUuid)
+    } else {
+      window.localStorage.removeItem('walletUuid')
+    }
+    if (state.selectedWalletRdns) {
+      window.localStorage.setItem('walletRdns', state.selectedWalletRdns)
+    } else {
+      window.localStorage.removeItem('walletRdns')
+    }
   },
   CLEAR_PROVIDER(state) {
     state.providerName = null
     state.providerConfig = {}
+    state.selectedWalletUuid = null
+    state.selectedWalletRdns = null
   },
   SET_INITIALIZED(state, initialized) {
     state.isInitialized = initialized
   }
+}
+
+let activeProviderListeners = []
+
+const detachProviderListeners = () => {
+  activeProviderListeners.forEach(({ provider, event, handler }) => {
+    if (typeof provider?.removeListener === 'function') {
+      try {
+        provider.removeListener(event, handler)
+      } catch (err) {
+        console.warn(`Failed to remove ${event} listener`, err)
+      }
+    }
+  })
+  activeProviderListeners = []
+}
+
+const attachProviderListener = (provider, event, handler) => {
+  provider.on(event, handler)
+  activeProviderListeners.push({ provider, event, handler })
+}
+
+// nuxt-web3-provider attaches its own reload listeners inside initProvider.
+// Give it a facade whose listeners are tracked too, so an inactive wallet can
+// never reload the page after the user has switched to another provider.
+const createManagedProvider = (provider) => {
+  const facade = {
+    request: (...args) => provider.request(...args),
+    on: (event, handler) => {
+      attachProviderListener(provider, event, handler)
+      return facade
+    }
+  }
+
+  ;['injectedRequest', 'enable', 'sendAsync', 'send'].forEach((method) => {
+    if (typeof provider[method] === 'function') {
+      facade[method] = (...args) => provider[method](...args)
+    }
+  })
+
+  return facade
 }
 
 const actions = {
@@ -124,28 +190,26 @@ const actions = {
       const providerName = window.localStorage.getItem('provider')
 
       if (providerName && !state.isInitialized) {
-        dispatch('initialize', { providerName })
+        dispatch('initialize', {
+          providerName,
+          walletUuid: window.localStorage.getItem('walletUuid'),
+          walletRdns: window.localStorage.getItem('walletRdns')
+        })
       }
     }
 
     commit('SET_MISMATCH_NETWORK', isMismatch)
   },
-  async checkMismatchNetwork({ dispatch, commit, state, getters }, netId) {
-    if (getters.isWalletConnect) {
-      const { id } = this.$provider.config
-
-      const isMismatch = Number(netId) !== Number(id)
+  async checkMismatchNetwork({ dispatch, getters }, netId) {
+    try {
+      const provider = getters.getEthereumProvider()
+      const chainId = await provider.request({ method: 'eth_chainId' })
+      const isMismatch = Number(netId) !== hexToNumber(chainId)
 
       await dispatch('onSetInitializeData', isMismatch)
-      return
+    } catch (err) {
+      console.warn('Unable to check injected wallet network', err.message)
     }
-    if (!window.ethereum) {
-      return
-    }
-    const chainId = await window.ethereum.request({ method: 'eth_chainId' })
-    const isMismatch = Number(netId) !== hexToNumber(chainId)
-
-    await dispatch('onSetInitializeData', isMismatch)
   },
   async sendTransaction(
     { dispatch, state, rootGetters },
@@ -278,60 +342,18 @@ const actions = {
       await dispatch('onLogOut')
     }
   },
-  onLogOut({ commit, getters, dispatch }) {
-    if (getters.isWalletConnect) {
-      const mobileProvider = this.$provider.provider
-
-      if (typeof mobileProvider.close === 'function') {
-        mobileProvider.close()
-      }
-    }
+  onLogOut({ commit, dispatch }) {
+    detachProviderListeners()
     commit('IDENTIFY', null)
     dispatch('clearProvider')
     commit('SET_INITIALIZED', false)
   },
-  async mobileWalletReconnect({ state, dispatch, commit, rootState }, { netId }) {
+  async networkChangeHandler({ state, dispatch }, params) {
     try {
-      commit('SET_RECONNECTING', true)
-      const { providerName } = state
-      const { enabled } = rootState.loading
-
-      await dispatch('onLogOut')
-      await dispatch('initialize', { providerName, chosenNetId: netId })
-
-      if (enabled) {
-        await dispatch('loading/disable', {}, { root: true })
+      if (state.isInitialized) {
+        await dispatch('switchNetwork', params)
       }
-    } catch ({ message }) {
-      throw new Error(`Mobile wallet reconnect error: ${message}`)
-    } finally {
-      commit('SET_RECONNECTING', false)
-    }
-  },
-  async networkChangeHandler({ state, getters, commit, dispatch }, params) {
-    try {
-      if (getters.isWalletConnect) {
-        dispatch('loading/disable', {}, { root: true })
-
-        const networkName = networkConfig[`netId${params.netId}`].networkName
-
-        const { result } = await Dialog.confirm({
-          title: this.app.i18n.t('changeNetwork'),
-          message: this.app.i18n.t('mobileWallet.reconnect.message', { networkName }),
-          cancelText: this.app.i18n.t('cancelButton'),
-          confirmText: this.app.i18n.t('mobileWallet.reconnect.action')
-        })
-
-        if (result) {
-          await dispatch('mobileWalletReconnect', params)
-          this.$provider._onNetworkChanged({ id: params.netId })
-        }
-      } else {
-        if (state.isInitialized) {
-          await dispatch('switchNetwork', params)
-        }
-        await dispatch('onNetworkChanged', params)
-      }
+      await dispatch('onNetworkChanged', params)
     } catch (err) {
       console.error('networkChangeHandler', err.message)
     }
@@ -384,32 +406,31 @@ const actions = {
       console.error(`updateAccountBalance has error ${err.message}`)
     }
   },
-  clearProvider({ commit, state }) {
-    if (state.providerConfig.storageName) {
-      window.localStorage.removeItem(state.providerConfig.storageName)
-    }
-
+  clearProvider({ commit }) {
+    detachProviderListeners()
     commit('CLEAR_PROVIDER')
 
     window.localStorage.removeItem('provider')
+    window.localStorage.removeItem('walletUuid')
+    window.localStorage.removeItem('walletRdns')
     window.localStorage.removeItem('network')
   },
-  async askPermission(
-    { commit, dispatch, getters, rootGetters, state, rootState },
-    { providerName, chosenNetId }
-  ) {
-    commit('SET_PROVIDER_NAME', providerName)
-
-    const { name, listener } = state.providerConfig
-
-    commit('SET_WALLET_NAME', name)
-
+  async askPermission({ commit, dispatch, getters, rootGetters }, { walletUuid, walletRdns }) {
     try {
-      const provider = await getters.getEthereumProvider(chosenNetId)
-
-      if (providerName === 'walletConnect') {
-        await dispatch(listener, { provider })
+      const selectedWallet = getInjectedWalletRegistry().find({ uuid: walletUuid, rdns: walletRdns })
+      if (!selectedWallet) {
+        throw new Error('Selected browser wallet is unavailable. Please reconnect it.')
       }
+
+      commit('SELECT_INJECTED_WALLET', {
+        uuid: selectedWallet.info.uuid,
+        rdns: selectedWallet.info.rdns
+      })
+      commit('SET_PROVIDER_NAME', 'injected')
+      commit('SET_WALLET_NAME', selectedWallet.info.name)
+
+      detachProviderListeners()
+      const provider = createManagedProvider(getters.getEthereumProvider())
       const address = await this.$provider.initProvider(provider, {})
 
       if (!address) {
@@ -420,82 +441,30 @@ const actions = {
 
       const netId = await dispatch('checkNetworkVersion')
 
-      await dispatch('onNetworkChanged', { netId })
+      // Mark the session active before onNetworkChanged triggers the
+      // checkMismatchNetwork → onSetInitializeData path.
       commit('SET_INITIALIZED', true)
+      await dispatch('onNetworkChanged', { netId })
 
       const { url } = rootGetters['settings/currentRpc']
       this.$provider.initWeb3(url)
 
       await dispatch('updateAccountBalance', address)
 
-      if (getters.isWalletConnect) {
-        if (provider.wc.peerMeta) {
-          commit('SET_WALLET_NAME', provider.wc.peerMeta.name)
-        }
-      }
-
-      this.$provider.on({
-        method: 'chainChanged',
-        callback: () => {
-          dispatch('onNetworkChanged', { netId })
-        }
-      })
-
-      this.$provider.on({
-        method: 'accountsChanged',
-        callback: ([newAccount]) => {
+      if (typeof provider.on === 'function') {
+        attachProviderListener(provider, 'chainChanged', (chainId) => {
+          dispatch('onNetworkChanged', { netId: hexToNumber(chainId) })
+        })
+        attachProviderListener(provider, 'accountsChanged', ([newAccount]) => {
           dispatch('onAccountsChanged', { newAccount })
-        }
-      })
+        })
+      }
 
       return { netId, ethAccount: address }
     } catch (err) {
-      if (providerName === 'walletConnect') {
-        const mobileProvider = this.$provider.provider
-
-        if (typeof mobileProvider.disconnect === 'function') {
-          mobileProvider.disconnect()
-        }
-        await dispatch('onLogOut')
-      }
+      detachProviderListeners()
+      await dispatch('onLogOut')
       throw new Error(`method askPermission has error: ${err.message}`)
-    }
-  },
-  walletConnectSocketListener({ state, commit, dispatch, getters, rootState }, { provider }) {
-    const { enabled } = rootState.loading
-
-    try {
-      provider.wc.on('disconnect', (error, payload) => {
-        if (state.isReconnecting) {
-          console.warn('Provider reconnect payload', { payload, error, isReconnecting: state.isReconnecting })
-
-          if (enabled) {
-            dispatch('loading/disable', {}, { root: true })
-          }
-          commit('SET_RECONNECTING', false)
-          return
-        }
-
-        const prevConnection = localStorage.getItem('walletconnectTimeStamp')
-
-        const isPrevConnection = new BN(Date.now()).minus(prevConnection).isGreaterThanOrEqualTo(5000)
-
-        if (isPrevConnection) {
-          console.warn('Provider disconnect payload', {
-            payload,
-            error,
-            isReconnecting: state.isReconnecting
-          })
-
-          dispatch('onLogOut')
-        }
-
-        if (enabled) {
-          dispatch('loading/disable', {}, { root: true })
-        }
-      })
-    } catch (err) {
-      console.error('WalletConnect listeners error: ', err)
     }
   },
   async switchNetwork({ dispatch }, { netId }) {

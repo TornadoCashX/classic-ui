@@ -49,7 +49,7 @@ export default {
       return this.toDecimals(this.ethBalance)
     },
     wallet() {
-      const supportedWallets = ['metamask', 'walletConnect']
+      const supportedWallets = ['metamask']
 
       if (supportedWallets.includes(this.providerName)) {
         return this.providerName

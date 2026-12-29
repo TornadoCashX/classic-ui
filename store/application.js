@@ -29,6 +29,26 @@ let groth16
 const websnarkUtils = require('@tornado/websnark/src/utils')
 const { toWei, numberToHex, toBN, isAddress } = require('web3-utils')
 
+function parseWithdrawalQuote(quote) {
+  if (
+    !quote ||
+    typeof quote.relayerAddress !== 'string' ||
+    typeof quote.fee === 'undefined' ||
+    typeof quote.refund === 'undefined'
+  ) {
+    throw new Error('Missing final withdrawal quote')
+  }
+
+  const relayer = BigInt(quote.relayerAddress)
+  const fee = BigInt(quote.fee.toString())
+  const refund = BigInt(quote.refund.toString())
+  if (fee < BigInt(0) || refund < BigInt(0)) {
+    throw new Error('Invalid final withdrawal quote')
+  }
+
+  return { relayer, fee, refund }
+}
+
 const getStatisticStore = (acc, { tokens }) => {
   Object.entries(tokens).forEach(([currency, { instanceAddress }]) => {
     acc[currency] = Object.assign({}, acc[currency])
@@ -61,6 +81,7 @@ const state = () => {
     withdrawType: 'relayer',
     ethToReceive: '20000000000000000',
     defaultEthToReceive: '20000000000000000',
+    isEthToReceiveCustom: false,
     withdrawNote: ''
   }
 }
@@ -99,6 +120,9 @@ const mutations = {
   },
   SAVE_DEFAULT_ETH_TO_RECEIVE(state, { ethToReceive }) {
     this._vm.$set(state, 'defaultEthToReceive', ethToReceive)
+  },
+  SET_ETH_TO_RECEIVE_MODE(state, { isCustom }) {
+    this._vm.$set(state, 'isEthToReceiveCustom', Boolean(isCustom))
   },
   SET_WITHDRAW_NOTE(state, withdrawNote) {
     state.withdrawNote = withdrawNote
@@ -662,13 +686,12 @@ const actions = {
     return { tree, root }
   },
   async createSnarkProof(
-    { rootGetters, rootState, state, getters, dispatch },
-    { root, note, tree, recipient, leafIndex }
+    { rootState, state, getters, dispatch },
+    { root, note, tree, recipient, leafIndex, quote: providedQuote }
   ) {
     const { pathElements, pathIndices } = tree.path(leafIndex)
     console.log('pathElements, pathIndices', pathElements, pathIndices)
 
-    const nativeCurrency = rootGetters['metamask/nativeCurrency']
     const withdrawType = state.withdrawType
 
     let relayer = BigInt(0)
@@ -714,13 +737,29 @@ const actions = {
       return { args, proof }
     }
 
-    // Don't need to calculate or estimate relayer fee, so, return proof immediately
+    // Wallet withdrawal needs no relayer fee.
     if (withdrawType !== 'relayer') return calculateSnarkProof()
 
+    const netId = Number(note.netId)
+
+    if (netId === 1) {
+      // Mainnet V4 withdrawals don't need a dummy proof to estimate gas, but
+      // the final proof must be generated from a fresh quote, never the Vuex
+      // preview cache.
+      const quote =
+        providedQuote || (await dispatch('fees/requestWithdrawalQuote', { tx: {} }, { root: true }))
+      const parsedQuote = parseWithdrawalQuote(quote)
+      relayer = parsedQuote.relayer
+      fee = parsedQuote.fee
+      refund = parsedQuote.refund
+      return calculateSnarkProof()
+    }
+
+    // Sidechains use a temporary proof only to encode the calldata needed by
+    // the gas oracle. Its fee is a placeholder and is never submitted.
     relayer = BigInt(rootState.relayer.selectedRelayer.address)
-    fee = BigInt(rootState.fees.withdrawalFeeViaRelayer)
+    fee = BigInt(0)
     const naiveProof = await calculateSnarkProof()
-    if (Number(note.netId) === 1) return naiveProof // Don't need to smart-estimate fee if we use V4 withdrawal
 
     const { proof: dummyProof, args: dummyArgs } = naiveProof
     const withdrawalTx = getters.relayerWithdrawalTxData({
@@ -729,15 +768,16 @@ const actions = {
       amount: note.amount,
       currency: note.currency
     })
-    if (note.currency !== nativeCurrency) refund = BigInt(state.ethToReceive.toString())
+    const quote = await dispatch('fees/requestWithdrawalQuote', { tx: withdrawalTx }, { root: true })
+    const parsedQuote = parseWithdrawalQuote(quote)
+    relayer = parsedQuote.relayer
+    fee = parsedQuote.fee
+    refund = parsedQuote.refund
 
-    await dispatch('fees/calculateWithdrawalFeeViaRelayer', { tx: withdrawalTx }, { root: true })
-    fee = BigInt(rootState.fees.withdrawalFeeViaRelayer)
-
-    // Recalculate proof with actual fee and refund
+    // Generate the final proof with the freshly returned fee and refund.
     return calculateSnarkProof()
   },
-  async prepareWithdraw({ dispatch, commit }, { note, recipient }) {
+  async prepareWithdraw({ dispatch, commit }, { note, recipient, quote }) {
     commit('REMOVE_PROOF', { note })
     try {
       const parsedNote = parseNote(note)
@@ -755,7 +795,8 @@ const actions = {
         tree,
         recipient,
         note: parsedNote,
-        leafIndex: tree.indexOf(parsedNote.commitmentHex)
+        leafIndex: tree.indexOf(parsedNote.commitmentHex),
+        quote
       })
       commit('SAVE_PROOF', { proof, args, note })
     } catch (e) {
@@ -923,10 +964,10 @@ const actions = {
       console.error(`Method loadWithdrawalData has error: ${e}`)
     }
   },
-  async setDefaultEthToReceive({ commit, rootGetters }, { currency }) {
+  async setDefaultEthToReceive({ commit, rootGetters, state }, { currency }) {
     const ethToReceive = await rootGetters['fees/oracle'].calculateRefundInETH(currency.toLowerCase())
-    commit('SAVE_ETH_TO_RECEIVE', { ethToReceive })
     commit('SAVE_DEFAULT_ETH_TO_RECEIVE', { ethToReceive })
+    if (!state.isEthToReceiveCustom) commit('SAVE_ETH_TO_RECEIVE', { ethToReceive })
   },
   setNativeCurrency({ commit }, { netId }) {
     const currency = networkConfig[`netId${netId}`].nativeCurrency

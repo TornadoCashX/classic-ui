@@ -3,7 +3,7 @@
 </template>
 
 <script>
-import { mapActions } from 'vuex'
+import { mapActions, mapState } from 'vuex'
 
 import Web3Connect from './Modal'
 
@@ -22,26 +22,30 @@ export default {
     }
   },
   computed: {
-    hasInjectedProvider() {
-      return Boolean(window.ethereum)
-    }
+    ...mapState('metamask', ['discoveredWallets'])
   },
   methods: {
     ...mapActions('metamask', ['initialize']),
-    async web3Connect(name) {
+    async web3Connect(selection) {
       this.$store.dispatch('loading/enable', {})
       try {
-        await this.initialize({
-          providerName: name
-        })
+        const payload =
+          typeof selection === 'string'
+            ? { providerName: selection }
+            : {
+                providerName: 'injected',
+                walletUuid: selection.uuid,
+                walletRdns: selection.rdns
+              }
+        await this.initialize(payload)
       } catch (e) {
         console.error(e)
       }
       this.$store.dispatch('loading/disable')
     },
     onLogIn() {
-      if (detectMob() && this.hasInjectedProvider) {
-        this.web3Connect('mobileWallet')
+      if (detectMob() && this.discoveredWallets.length === 1) {
+        this.web3Connect(this.discoveredWallets[0])
         return
       }
 

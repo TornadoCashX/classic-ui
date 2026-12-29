@@ -64,11 +64,9 @@ export const httpConfig = {
 }
 
 export const PROVIDERS = {
-  walletConnect: {
-    name: 'WalletConnect',
-    isPartialSupport: true,
-    storageName: 'walletconnect',
-    listener: 'walletConnectSocketListener'
+  injected: {
+    name: 'Browser Wallet',
+    isPartialSupport: false
   },
   metamask: {
     name: 'Metamask',

@@ -5,7 +5,8 @@ import namehash from 'eth-ens-namehash'
 
 import { httpConfig } from '@/constants'
 import { schema, relayerRegisterService } from '@/services'
-import { createChainIdState, parseNote, parseSemanticVersion } from '@/utils'
+import { createChainIdState, parseNote } from '@/utils'
+import { isRewardAccountAccepted, isSupportedRelayerVersion } from '@/utils/relayerCompatibility'
 
 import ENSABI from '@/abis/ENS.abi.json'
 import networkConfig from '@/networkConfig'
@@ -228,8 +229,9 @@ export const actions = {
 
       const validate = schema.getRelayerValidateFunction(netId)
 
-      // check rewardAccount === relayerAddress for TORN burn, custom relayer - exception
-      if (netId === 1 && relayerAddress && response.data.rewardAccount !== relayerAddress) {
+      // A mainnet registered relayer must use its registration address.
+      // Sidechain and custom relayers may advertise a different reward address.
+      if (!isRewardAccountAccepted(netId, response.data.rewardAccount, relayerAddress)) {
         throw new Error('The Relayer reward address must match registered address')
       }
 
@@ -242,14 +244,7 @@ export const actions = {
 
       const isRelayerUpdated = () => {
         const relayerVersion = response.data.version
-
-        const { major, patch, prerelease } = parseSemanticVersion(relayerVersion)
-        // Save backwards compatibility with V4 relayers for Ethereum Mainnet
-        const requiredMajor = netId === 1 ? '4' : '5'
-        const isUpdatedMajor = major === requiredMajor
-
-        if (prerelease) return false
-        return isUpdatedMajor && (Number(patch) >= 5 || netId !== 1) // Patch checking - also backwards compatibility for Mainnet
+        return isSupportedRelayerVersion(relayerVersion, netId)
       }
 
       if (!isRelayerUpdated()) {
@@ -278,7 +273,7 @@ export const actions = {
 
     return result
   },
-  async pickRandomRelayer({ rootGetters, commit, dispatch, getters }) {
+  async pickRandomRelayer({ rootState, rootGetters, commit, dispatch, getters }) {
     const netId = rootGetters['metamask/netId']
     const { ensSubdomainKey } = rootGetters['metamask/networkConfig']
 
@@ -324,6 +319,10 @@ export const actions = {
         stakeBalance,
         tornadoServiceFee
       })
+      dispatch('fees/invalidateWithdrawalQuote', null, { root: true })
+      if (rootState.application.withdrawNote) {
+        dispatch('fees/calculateWithdrawalFeeViaRelayer', {}, { root: true })
+      }
     } catch {
       console.error('Method pickRandomRelayer has not picked relayer')
       dispatch(

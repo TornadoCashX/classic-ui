@@ -8,31 +8,20 @@
       {{ $t('pleaseSelectYourWeb3Wallet') }}
     </div>
     <div class="field is-grouped is-grouped-centered is-grouped-multiline wallets">
-      <div class="control">
+      <div v-for="wallet in discoveredWallets" :key="wallet.uuid" class="control">
         <button
-          v-show="isGeneric"
-          class="button is-small is-background is-generic"
-          @click="_web3Connect('generic')"
+          class="button is-small is-background"
+          :class="walletIcon(wallet) ? 'has-wallet-icon' : 'is-generic is-injected-wallet'"
+          :data-test="wallet.rdns === 'io.metamask' ? 'choose_metamask_option' : undefined"
+          @click="_web3Connect(wallet)"
         >
-          {{ $t('otherWallet') }}
+          <img v-if="walletIcon(wallet)" :src="walletIcon(wallet)" class="wallet-icon" alt="" />
+          <span>{{ wallet.name }}</span>
         </button>
-        <button v-show="!isMetamask" class="button is-small is-dark is-metamask" @click="onBoarding">
+      </div>
+      <div v-if="!hasMetaMask" class="control">
+        <button class="button is-small is-dark is-metamask" @click="onBoarding">
           Install Metamask
-        </button>
-        <button
-          v-show="isMetamask"
-          class="button is-small is-background is-metamask"
-          data-test="choose_metamask_option"
-          @click="_web3Connect('metamask')"
-        >
-          Metamask
-        </button>
-        <button
-          class="button is-small is-background is-walletConnect"
-          data-test="choose_wallet_option"
-          @click="_web3Connect('walletConnect')"
-        >
-          WalletConnect
         </button>
       </div>
     </div>
@@ -40,6 +29,7 @@
 </template>
 <script>
 import Metamask from '@metamask/onboarding'
+import { mapState } from 'vuex'
 
 export default {
   props: {
@@ -49,27 +39,40 @@ export default {
     }
   },
   computed: {
-    isMetamask() {
-      return window.ethereum?.isMetaMask
-    },
-    isGeneric() {
-      return !this.isMetamask && window.ethereum
+    ...mapState('metamask', ['discoveredWallets']),
+    hasMetaMask() {
+      return this.discoveredWallets.some((wallet) => wallet.rdns === 'io.metamask')
     }
   },
   mounted() {
-    if (!this.isMetamask) {
-      this.onboarding = new Metamask()
-    }
+    this.onboarding = new Metamask()
   },
   methods: {
     onBoarding() {
       this.onboarding.startOnboarding()
     },
-    async _web3Connect(name) {
-      await this.web3Connect(name)
+    walletIcon(wallet) {
+      const icon = wallet?.icon
+      return typeof icon === 'string' && /^data:image\/(png|jpe?g|webp|gif|svg\+xml);/i.test(icon) ? icon : ''
+    },
+    async _web3Connect(selection) {
+      await this.web3Connect(selection)
 
       this.$parent.close()
     }
   }
 }
 </script>
+<style scoped>
+.button.has-wallet-icon::before {
+  content: none;
+  display: none;
+}
+
+.wallet-icon {
+  width: 36px;
+  height: 36px;
+  margin: 0.25rem 0 0.375rem;
+  object-fit: contain;
+}
+</style>

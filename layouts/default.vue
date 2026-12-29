@@ -36,6 +36,7 @@ import Settings from '@/components/Settings'
 import Notices from '@/components/Notices'
 import { openConfirmModal } from '@/modules/account'
 import NetworkModal from '@/components/NetworkModal'
+import { resolveVersionNotification, SEEN_VERSION_STORAGE_KEY } from '@/utils/versionNotice'
 
 export default {
   middleware: 'provider',
@@ -64,7 +65,7 @@ export default {
   },
   created() {
     this.checkRecoveryKey()
-    this.newNotify()
+    this.notifyVersionUpdate()
     this.$store.dispatch('fees/setDefaultGasPrice')
   },
   mounted() {
@@ -125,10 +126,17 @@ export default {
         width: 440
       })
     },
-    newNotify() {
-      const hasNotify = window.localStorage.getItem('hasNotify')
+    notifyVersionUpdate() {
+      let previousVersion
+      try {
+        previousVersion = window.localStorage.getItem(SEEN_VERSION_STORAGE_KEY)
+      } catch (e) {
+        return
+      }
 
-      if (!hasNotify) {
+      const { notify, versionToStore } = resolveVersionNotification(process.env.commit, previousVersion)
+
+      if (notify) {
         this.$store.dispatch(
           'notice/addNotice',
           {
@@ -141,7 +149,15 @@ export default {
           },
           { root: true }
         )
-        window.localStorage.setItem('hasNotify', true)
+      }
+
+      if (versionToStore && versionToStore !== previousVersion) {
+        try {
+          window.localStorage.setItem(SEEN_VERSION_STORAGE_KEY, versionToStore)
+        } catch (e) {
+          // Storage can be unavailable in private browsing; notification logic
+          // must never break layout initialization.
+        }
       }
     },
     handleOpenModal() {

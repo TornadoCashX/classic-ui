@@ -49,6 +49,7 @@
       v-model="ethToReceive"
       :default-eth-to-receive="defaultEthToReceive"
       @isValidEthToReceive="ethToReceiveErrorHandler"
+      @input="onEthPurchaseInput"
     />
     <WithdrawTotal
       :currency="currency"
@@ -101,6 +102,7 @@ export default {
       isValidEthToReceive: true,
       isValidRelayer: true,
       ethToReceive: 0.02,
+      isEthPurchaseEdited: false,
       relayer: {
         name: 'custom',
         url: '',
@@ -125,7 +127,8 @@ export default {
     }),
     ...mapState('application', {
       ethToReceiveFromStore: (state) => Number(fromWei(state.ethToReceive)),
-      defaultEthToReceive: (state) => Number(fromWei(state.defaultEthToReceive))
+      defaultEthToReceive: (state) => Number(fromWei(state.defaultEthToReceive)),
+      isEthToReceiveCustomFromStore: (state) => state.isEthToReceiveCustom
     }),
     isEnabledEthPurchase() {
       return this.currency.toLowerCase() !== this.nativeCurrency
@@ -159,6 +162,7 @@ export default {
   },
   created() {
     this.setEthToReceive(this.ethToReceiveFromStore)
+    this.isEthPurchaseEdited = this.isEthToReceiveCustomFromStore
   },
   mounted() {
     this.$root.$on('resetSettings', this.onReset)
@@ -168,7 +172,7 @@ export default {
   },
   methods: {
     ...mapMutations('relayer', ['SET_SELECTED_RELAYER']),
-    ...mapMutations('application', ['SAVE_ETH_TO_RECEIVE']),
+    ...mapMutations('application', ['SAVE_ETH_TO_RECEIVE', 'SET_ETH_TO_RECEIVE_MODE']),
     getRelayerName({ name, tornadoServiceFee }) {
       return `${name} - ${tornadoServiceFee}%`
     },
@@ -230,6 +234,9 @@ export default {
     ethToReceiveErrorHandler(value) {
       this.isValidEthToReceive = value
     },
+    onEthPurchaseInput() {
+      this.isEthPurchaseEdited = true
+    },
     setEthToReceive(ethToReceive) {
       if (this.isEnabledEthPurchase) {
         this.ethToReceive = ethToReceive
@@ -249,16 +256,23 @@ export default {
 
       this.setRelayer(this.defaultRelayer)
       this.setEthToReceive(this.defaultEthToReceive)
+      this.isEthPurchaseEdited = false
     },
     onSave() {
       this.SET_SELECTED_RELAYER(this.relayer)
 
       if (this.isEnabledEthPurchase) {
+        this.SET_ETH_TO_RECEIVE_MODE({ isCustom: this.isEthPurchaseEdited })
         this.SAVE_ETH_TO_RECEIVE({
           ethToReceive: this.ethToReceiveToWei
         })
       }
 
+      // Any saved relayer or ETH-purchase change makes the previous quote
+      // unusable. Clear it synchronously, then refresh the preview with the
+      // newly selected values.
+      this.$store.dispatch('fees/invalidateWithdrawalQuote')
+      this.$store.dispatch('fees/calculateWithdrawalFeeViaRelayer', {})
       this.save()
     }
   }

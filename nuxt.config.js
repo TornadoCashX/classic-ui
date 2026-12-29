@@ -119,6 +119,7 @@ export default {
    ** Plugins to load before mounting the App
    */
   plugins: [
+    { src: '~/plugins/eip6963', ssr: false },
     '~/plugins/ipfs.js',
     { src: '~plugins/clipboard', ssr: false },
     { src: '~plugins/detectIPFS', ssr: false },
@@ -185,7 +186,6 @@ export default {
       new webpack.DefinePlugin({
         'process.env': JSON.stringify({
           CHAINNODES_KEY: process.env.CHAINNODES_KEY,
-          WC_BRIDGE: process.env.WC_BRIDGE,
           OLD_STORE_NAME: process.env.OLD_STORE_NAME,
           STORE_NAME: process.env.STORE_NAME,
           APP_ENS_NAME: process.env.APP_ENS_NAME

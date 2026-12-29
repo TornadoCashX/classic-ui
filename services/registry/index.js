@@ -60,7 +60,12 @@ const subdomains = Object.values(networkConfig).map(({ ensSubdomainKey }) => ens
 while (subdomains.length < 20) subdomains.push('')
 
 const validRelayersCache = new Map()
+const pendingRelayerValidations = new Map()
 const VALID_RELAYERS_TTL_MS = 60 * 1000 // 1-minute cache
+// Keep Multicall3 payloads small enough for restrictive public RPCs.
+const VALIDATION_CHUNK_SIZE = 20
+// Sentio and several other public RPCs reject eth_call gas above 10M.
+const VALIDATION_GAS_LIMIT = 10000000
 
 class RelayerRegister {
   constructor(provider) {
@@ -229,15 +234,37 @@ class RelayerRegister {
     return acc
   }
 
-  getValidRelayers = async (relayers, ensSubdomainKey) => {
-    if (!relayers || !relayers.length) return []
+  // A restrictive RPC can reject a whole aggregate3 call as too large.
+  // Halve failed batches until they fit instead of dropping every relayer in
+  // the original chunk. Return completeness so partial results are not cached.
+  callMulticallChunk = async (chunkCalls) => {
+    try {
+      const results = await this.multicall3.methods.aggregate3(chunkCalls).call({ gas: VALIDATION_GAS_LIMIT })
+      return { results, complete: true }
+    } catch (err) {
+      if (chunkCalls.length === 1) {
+        console.error(`Multicall3 single relayer call failed: ${err.message}`)
+        return { results: [null], complete: false }
+      }
 
-    const cacheKey = `${ensSubdomainKey}_${relayers.length}`
-    const cached = validRelayersCache.get(cacheKey)
-    if (cached && Date.now() - cached.timestamp < VALID_RELAYERS_TTL_MS) {
-      return cached.data
+      console.warn(`Multicall3 batch of ${chunkCalls.length} failed (${err.message}), splitting...`)
+      const mid = Math.ceil(chunkCalls.length / 2)
+      const left = await this.callMulticallChunk(chunkCalls.slice(0, mid))
+      if (!left.complete && left.results.every((entry) => !entry)) {
+        return {
+          results: [...left.results, ...new Array(chunkCalls.length - mid).fill(null)],
+          complete: false
+        }
+      }
+      const right = await this.callMulticallChunk(chunkCalls.slice(mid))
+      return {
+        results: [...left.results, ...right.results],
+        complete: left.complete && right.complete
+      }
     }
+  }
 
+  validateRelayers = async (relayers, ensSubdomainKey, cacheKey) => {
     const relayerNameHashes = relayers.map((r) => namehash.hash(r.ensName))
     const allRelayersData = new Array(relayerNameHashes.length).fill(null)
 
@@ -248,37 +275,39 @@ class RelayerRegister {
       callData: this.aggregator.methods.relayersData([hash], subdomains).encodeABI()
     }))
 
-    // Process in chunks of 100. Thanks to `allowFailure`, we can bundle a large number safely.
-    const CHUNK_SIZE = 100
-    for (let i = 0; i < calls.length; i += CHUNK_SIZE) {
-      const chunkCalls = calls.slice(i, i + CHUNK_SIZE)
-      try {
-        const multicallResults = await this.multicall3.methods.aggregate3(chunkCalls).call({ gas: 30000000 })
+    let allComplete = true
+    for (let i = 0; i < calls.length; i += VALIDATION_CHUNK_SIZE) {
+      const chunkCalls = calls.slice(i, i + VALIDATION_CHUNK_SIZE)
+      const { results: multicallResults, complete } = await this.callMulticallChunk(chunkCalls)
+      if (!complete) allComplete = false
 
-        multicallResults.forEach((entry, idx) => {
-          const globalIndex = i + idx
+      multicallResults.forEach((entry, idx) => {
+        const globalIndex = i + idx
+        if (!entry) return
 
-          if (entry.success && entry.returnData && entry.returnData !== '0x') {
-            try {
-              // CRITICAL: Use `decodeParameters` with the full ABI to preserve nested struct field names.
-              const decodedResult = this.provider.abi.decodeParameters(
-                RELAYERS_DATA_ABI.outputs,
-                entry.returnData
-              )
+        if (entry.success && entry.returnData && entry.returnData !== '0x') {
+          try {
+            // CRITICAL: Use `decodeParameters` with the full ABI to preserve nested struct field names.
+            const decodedResult = this.provider.abi.decodeParameters(
+              RELAYERS_DATA_ABI.outputs,
+              entry.returnData
+            )
 
-              if (decodedResult && decodedResult[0] && decodedResult[0].length > 0) {
-                allRelayersData[globalIndex] = decodedResult[0][0]
-              }
-            } catch (err) {
-              console.warn(`Decode failed for ${relayers[globalIndex].ensName}:`, err.message)
+            if (decodedResult && decodedResult[0] && decodedResult[0].length > 0) {
+              allRelayersData[globalIndex] = decodedResult[0][0]
             }
-          } else {
-            // Captured by `allowFailure` (e.g., invalid ENS or reverted call)
-            console.warn(`Relayer call failed (allowFailure): ${relayers[globalIndex].ensName}`)
+          } catch (err) {
+            console.warn(`Decode failed for ${relayers[globalIndex].ensName}:`, err.message)
           }
-        })
-      } catch (err) {
-        console.error('Multicall3 chunk failed:', err.message)
+        } else {
+          // Captured by `allowFailure` (e.g., invalid ENS or reverted call)
+          console.warn(`Relayer call failed (allowFailure): ${relayers[globalIndex].ensName}`)
+        }
+      })
+
+      if (!complete && multicallResults.every((entry) => !entry)) {
+        console.error('Relayer validation aborted: RPC is unavailable for this chunk')
+        break
       }
     }
 
@@ -287,8 +316,44 @@ class RelayerRegister {
       return this.filterRelayer(acc, curr, ensSubdomainKey, relayers[index])
     }, [])
 
-    validRelayersCache.set(cacheKey, { data: validRelayers, timestamp: Date.now() })
+    if (allComplete) {
+      validRelayersCache.set(cacheKey, { data: validRelayers, timestamp: Date.now() })
+    } else {
+      console.warn('Relayer validation was incomplete; partial result is not cached')
+    }
     return validRelayers
+  }
+
+  getValidRelayers = async (relayers, ensSubdomainKey) => {
+    if (!relayers || !relayers.length) return []
+
+    // Relayer count alone is not an identity: a replacement relayer can leave
+    // the length unchanged, so bind the cache to the actual name/address list.
+    const identities = relayers
+      .map(
+        (relayer) =>
+          `${String(relayer.ensName).toLowerCase()}:${String(relayer.relayerAddress || '').toLowerCase()}`
+      )
+      .join('|')
+    const cacheKey = `${ensSubdomainKey}_${identities}`
+    const cached = validRelayersCache.get(cacheKey)
+    if (cached && Date.now() - cached.timestamp < VALID_RELAYERS_TTL_MS) {
+      return cached.data.map((relayer) => ({ ...relayer }))
+    }
+
+    // Repeated tab clicks or network changes must not multiply the RPC calls.
+    const pending = pendingRelayerValidations.get(cacheKey)
+    if (pending) return pending
+
+    const validation = this.validateRelayers(relayers, ensSubdomainKey, cacheKey)
+    pendingRelayerValidations.set(cacheKey, validation)
+    try {
+      return await validation
+    } finally {
+      if (pendingRelayerValidations.get(cacheKey) === validation) {
+        pendingRelayerValidations.delete(cacheKey)
+      }
+    }
   }
 
   getRelayers = async (ensSubdomainKey) => {
