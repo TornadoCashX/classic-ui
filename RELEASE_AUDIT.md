@@ -62,17 +62,17 @@ This document lists the problems fixed on branch `fix/relayer-fee-consistency` a
 - cache keys based on the actual relayer identity list rather than list length;
 - in-flight request deduplication and defensive copies of cached results.
 
-## 6. Relayer version policy allowed outdated mainnet nodes and rejected the official sidechain image
+## 6. Relayer version admission allowed incompatible mainnet nodes and rejected the official sidechain image
 
-**Problem:** Mainnet accepted old `4.1.x` relayers, including `4.1.6`. The sidechain policy rejected every prerelease version, which excluded the Docker Hub v5 relayer `5.0.0-beta.12`.
+**Problem:** Mainnet accepted relayers with old fee policies, including `4.1.6` and `4.1.7`, which are not aligned with the new `0.05 gwei` tip floor. The sidechain policy rejected every prerelease version, which excluded the Docker Hub v5 relayer `5.0.0-beta.12`.
 
 **Fix:** Version admission was centralized in `utils/relayerCompatibility.js`.
 
-- Mainnet accepts stable `4.x` versions from `4.1.8` onward and rejects older versions and prereleases.
+- Mainnet accepts stable `4.x` versions from `4.1.8` onward and explicitly blocks `4.1.6` and `4.1.7`, along with older versions and prereleases.
 - Sidechains accept stable `5.x` versions and the exact verified prerelease `5.0.0-beta.12`.
 - Arbitrary prereleases and incompatible major versions are rejected.
 
-The mainnet `4.1.6` exclusion is intentional; its rationale is described in section 10.
+The mainnet `4.1.6` and `4.1.7` exclusions are intentional; their rationale is described in section 12.
 
 ## 7. Reward account binding was inconsistent
 
@@ -136,25 +136,28 @@ The wallet buttons were also simplified so only the real EIP-6963 icon is render
 - A notice appears only for a returning browser when the deployed version changes.
 - Debug or missing versions and unavailable local storage fail silently.
 
-## 12. Why legacy mainnet relayer `4.1.6` is not supported
+## 12. Why mainnet relayers `4.1.6` and `4.1.7` are blocked
 
-The exclusion of `4.1.6` is a deliberate compatibility policy, not an accidental version-check omission.
+The exclusion of `4.1.6` and `4.1.7` is a deliberate compatibility policy, not an accidental version-check omission. Both can reject quotes from the new UI, but they do so for different reasons.
 
 ### 12.1 Different gas and priority-fee policy
 
-The updated mainnet frontend targets the current Glamsterdam-era gas model and uses the newer relayer fee assumptions, including the reduced `0.05 gwei` priority-fee floor. Legacy `4.1.6` uses the older mainnet policy with a `3 gwei` floor and older gas accounting.
+- The updated mainnet frontend targets the Glamsterdam-era gas model and uses a `0.05 gwei` priority-fee floor. A higher RPC suggestion is still followed.
+- `4.1.6` uses the older mainnet fee policy with a `3 gwei` tip floor and older gas assumptions. The upgrade proposal records that `4.1.6` relayers reject quotes from the new UI.
+- `4.1.7` is not the legacy `3 gwei` policy: it already uses Glamsterdam dynamic gas with an `800,000` base gas limit and a `0.3 gwei` tip floor. Upstream confirms that this floor rejects quotes from the new UI when the live network suggestion is below it. The fee check requires the higher tip while the new frontend quotes with the lower floor.
 
-Keeping both behaviors would require the client to maintain version-specific fee calculations, gas defaults, and proof-time pricing. A quote computed for one policy may be too low for a node following the other policy, or may overpay under the new model. Supporting both would therefore expand the client's compatibility branches and still leave a risk of fee rejection or inconsistent refunds.
+Keeping these behaviors would require the client to maintain version-specific fee calculations, tip floors, gas defaults, and proof-time pricing. A quote computed for one policy may be too low for a node following another policy, or may overpay under the new model. Supporting both would therefore expand the client's compatibility branches and still leave a risk of fee rejection or inconsistent refunds.
 
-### 12.2 Accepting `4.1.6` creates a harmful incentive
+### 12.2 Accepting `4.1.6` or `4.1.7` creates a harmful incentive
 
-If the frontend continued to select `4.1.6` alongside newer relayers, operators could remain on the old `3 gwei` policy. Old nodes paying a higher priority fee are more attractive to block builders, so they can win withdrawals against relayers that migrated to the new lower-tip policy. Relayers would then rationally stay on or revert to the older version.
+If the frontend continued to select `4.1.6` or `4.1.7` alongside newer relayers, operators could remain on the higher-tip policies of `3 gwei` or `0.3 gwei`. Old nodes paying a higher priority fee are more attractive to block builders, so they can win withdrawals against relayers that migrated to the new `0.05 gwei` policy. Relayers would then rationally stay on or revert to an older version.
 
-The frontend therefore refuses `4.1.6` and older mainnet versions instead of feeding that adverse selection. Migration requires the client admission policy and the relayer fleet to move forward together.
+The frontend therefore refuses both versions instead of feeding that adverse selection. Migration requires the client admission policy and the relayer fleet to move forward together.
 
 ### 12.3 Scope of the exclusion
 
-- Mainnet accepts stable versions from `4.1.8` onward; `4.1.4` through `4.1.7` and `4.0.x` are rejected.
+- Mainnet accepts stable versions from `4.1.8` onward; `4.1.6`, `4.1.7`, older versions, and prereleases are rejected.
+- `4.1.8` and `4.1.9` align the mainnet tip floor with the new UI at `0.05 gwei`.
 - The policy is enforced before a relayer is selected. An excluded node is not used as a fallback.
-- The newer relayer implementation is the supported target; `4.1.6` is intentionally not covered by the new fee and compatibility guarantees.
-- This policy alone does not claim that every old relayer proof must fail. It states that the old gas/tip behavior is outside the supported release contract and would undermine migration if accepted.
+- `4.1.7` may accept a quote when the live priority-fee suggestion is already at or above its floor, but it is not supported or selected because low-fee conditions cause rejection and its higher tip harms migration incentives.
+- This policy alone does not claim that every old relayer proof must fail. It states that these fee/tip behaviors are outside the supported release contract and would undermine migration if accepted.

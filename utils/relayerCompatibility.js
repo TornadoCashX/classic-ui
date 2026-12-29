@@ -20,9 +20,11 @@ export function isSupportedRelayerVersion(version, netId) {
   if (Number(netId) === 1) {
     if (prerelease || major !== '4') return false
     const minorNumber = Number(minor)
-    // 4.1.8 introduced the Glamsterdam gas table and 0.05 gwei tip floor.
-    // Older 4.1.x nodes use the legacy 3 gwei floor and are intentionally
-    // excluded to avoid reverse-incentivising relayers onto the old policy.
+    // 4.1.8 aligns the Glamsterdam gas schedule with the 0.05 gwei tip floor.
+    // 4.1.6 rejects quotes from the new UI. 4.1.7 uses Glamsterdam dynamic
+    // gas but keeps a 0.3 gwei floor, which also rejects quotes from the new
+    // UI when the live network suggestion is below that floor. Older nodes
+    // are excluded to avoid reverse-incentivising relayers onto old policies.
     return minorNumber > 1 || (minorNumber === 1 && Number(patch) >= 8)
   }
 

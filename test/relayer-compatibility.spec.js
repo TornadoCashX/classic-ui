@@ -9,8 +9,12 @@ describe('relayer version policy', () => {
     expect(isSupportedRelayerVersion(version, 1)).toBe(true)
   })
 
-  test.each(['4.0.10', '4.1.4', '4.1.5', '4.1.6', '4.1.7', '4.2.0-beta.1', '5.0.0', 'bad'])(
-    'mainnet rejects legacy or unverified relayer %s',
+  test.each(['4.1.6', '4.1.7'])('mainnet explicitly blocks incompatible relayer %s', (version) => {
+    expect(isSupportedRelayerVersion(version, 1)).toBe(false)
+  })
+
+  test.each(['4.0.10', '4.1.4', '4.1.5', '4.2.0-beta.1', '5.0.0', 'bad'])(
+    'mainnet rejects unsupported or unverified relayer %s',
     (version) => {
       expect(isSupportedRelayerVersion(version, 1)).toBe(false)
     }
