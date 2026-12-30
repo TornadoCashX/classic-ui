@@ -1,5 +1,7 @@
 # 发布修复说明：修了什么问题，怎么修的
 
+[English version](RELEASE_AUDIT_EN.md)
+
 本文用尽量简单的语言说明 `fix/relayer-fee-consistency` 分支修复了哪些问题、每个问题怎么处理，以及发布前实际做了哪些验证。
 
 ## 1. 提现手续费缓存问题
