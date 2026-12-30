@@ -1,263 +1,348 @@
-# Release Changes: Problems Fixed and Implementation
+# 发布修复说明：修了什么问题，怎么修的
 
-This document lists the problems fixed on branch `fix/relayer-fee-consistency` and how each was addressed. It also explains why legacy mainnet relayer `4.1.6` is intentionally not supported.
+本文用尽量简单的语言说明 `fix/relayer-fee-consistency` 分支修复了哪些问题、每个问题怎么处理，以及发布前实际做了哪些验证。
 
-## 1. Proofs could use a stale withdrawal fee
+## 1. 提现手续费缓存问题
 
-**Problem:** Proof generation read `rootState.fees.withdrawalFeeViaRelayer`, a Vuex value used for previews. A relayer change, a failed quote, or an older asynchronous response could leave a value there that did not match the final selected relayer and refund.
+### 1.1 证明可能使用过期的提现手续费
 
-**Fix:** Withdrawal fee construction and proof generation were separated.
+**原来的问题：** 生成零知识证明时，直接读取页面上用于预览的手续费。切换中继、报价失败或旧请求晚到时，这个预览值可能已经不是最终选择对应的手续费。
 
-- `buildWithdrawalQuote` in `store/fees.js` builds a frozen quote with `relayerAddress`, `fee`, `networkFee`, `refund`, and `defaultRefund`.
-- `requestWithdrawalQuote` is the single entry point used before proof generation.
-- `createSnarkProof` no longer reads the preview fee. It uses only the final returned quote for the proof relayer, fee, and refund fields.
-- Each quote is bound to its exact note identity (`netId`, currency, amount) and relayer endpoint (address and URL). A supplied or in-flight quote for another note or a changed relayer is rejected before witness generation.
-- Generated proofs persist this binding alongside `relayer/fee/refund` arguments. Relayer submission revalidates the proof arguments against the binding and current relayer before any HTTP request.
-- The preview fee remains UI state only.
+**怎么修的：**
 
-## 2. Switching relayers or editing the ETH purchase could use old values
+- 把“显示报价”和“生成证明”分开。
+- 先生成一份最终报价，里面固定记录中继地址、手续费、网络费和退款额。
+- 证明只使用这份最终报价，不再读取预览值。
+- 每份报价绑定到具体的一笔备注（链、币种、金额）和具体的中继（地址、URL）。
+- 生成了证明以后，提交前还会再次检查证明里的参数是否仍然和当前报价、当前中继一致。不一致就不发送。
 
-**Problem:** Changing the selected relayer did not reliably invalidate the previous quote. Custom ETH refund entry could also be compared as a float or overwritten by the default oracle result.
+### 1.2 更换中继或修改 ETH 退款额后仍使用旧值
 
-**Fix:**
+**原来的问题：** 换中继后旧报价没有可靠失效；用户自定义的 ETH 退款额可能被当成浮点数比较，或者被默认值覆盖。
 
-- Saving a relayer in `RelayerTab` and selecting one in `pickRandomRelayer` now invalidate the old quote and request a fresh one.
-- Both relayer-selection paths also delete every cached proof, and Withdraw disables starting a relayer proof while relayer discovery is running. A proof that finishes for an older relayer is refused at submission instead of being sent to the replacement endpoint.
-- Custom ETH purchase mode is tracked explicitly with `isEthToReceiveCustom`.
-- `buildWithdrawalQuote` computes the default refund locally without mutating application state.
-- Only a successful quote from the current request may update the effective ETH purchase preference. A custom value is preserved.
+**怎么修的：**
 
-## 3. Failed or superseded quotes could leave stale fee data
+- 保存或随机选择中继后，立即让旧报价失效并重新报价。
+- 更换中继时删除旧证明，发现中继期间不允许开始新的中继证明。
+- 旧中继生成的证明即使晚到，也会在提交前被拒绝。
+- 自定义 ETH 退款模式单独标记，只有当前请求成功返回的报价才能更新它，用户手填的值不会被默认退款覆盖。
 
-**Problem:** A failed quote or a response from an older request could leave an old fee visible or overwrite a newer quote.
+### 1.3 报价失败或旧报价晚到，导致页面继续显示过期手续费
 
-**Fix:** A quote generation state machine was added with `withdrawalQuote`, `quoteStatus`, `quoteError`, and `quoteGeneration`.
+**原来的问题：** 报价失败可能留下上一次的费用；较慢的旧请求可能覆盖较新的报价或备注页面。
 
-- Starting, failing, or invalidating a quote clears the previous quote and preview fees.
-- Only the current generation may commit a success or failure.
-- `Withdraw.vue` disables withdrawal while quoting, displays quote errors, and hides stale totals.
-- The note watcher carries a monotonic generation. A slower older `loadDepositEvent` result cannot overwrite the statistic or start a quote for the newer note; it also cannot clear the newer handler's loading state.
-- Network changes restore the retained note's own currency/amount when that note belongs to the target network. Proof-bound quote requests additionally reject any selection that differs from the parsed note.
-- Each withdrawal regenerates its proof instead of reusing an old one.
+**怎么修的：**
 
-## 4. Mainnet ERC-20 proofs used a zero refund
+- 为报价增加明确的“生成中、成功、失败、失效”状态。
+- 开始新报价、取消失败或使报价失效时，清掉旧报价和旧费用。
+- 只有最新一次请求可以更新结果，旧请求晚到会被忽略。
+- 报价中禁止提现并隐藏旧总额；报价失败时显示错误。
+- 切换备注时也带版本号，旧备注加载得再慢，也不能覆盖新备注或清掉新备注的加载状态。
+- 每次提现都重新生成证明，不复用旧证明。
 
-**Problem:** Mainnet ERC-20 withdrawals require the relayer to receive native ETH for the user's gas refund, but proof generation used a zero refund while fee previews could include a non-zero refund.
+## 2. Ethereum ERC-20 退款机制
 
-**Fix:** The same refund value is now bound to both the fee and the proof.
+**原来的问题：** 主网 ERC-20 提现需要用原生 ETH 给用户退 gas，但证明里写的是零退款，页面预览却可能显示非零退款，两者不一致。
 
-- Native-coin withdrawals use `refund = defaultRefund = 0`.
-- Mainnet ERC-20 withdrawals calculate the default native refund, or use the explicitly selected custom refund.
-- The same decimal refund string is passed to the fee oracle and stored in `quote.refund`.
-- The final proof reads the refund from that quote.
-- On sidechains, the temporary proof used only for calldata and gas estimation uses zero fee and zero refund placeholders. The final proof uses the real quote returned by the oracle.
+**怎么修的：**
 
-## 5. Incomplete relayer discovery from Multicall3
+- 原生币提现的退款固定为零。
+- 主网 ERC-20 提现按默认原生币退款或用户自定义值计算。
+- 同一个退款数值同时用于手续费报价和最终证明，不再各算各的。
+- 侧链在估算 gas 时使用的临时证明只放零手续费、零退款占位；真正提交前会换成中继返回的真实报价证明。
 
-**Problem:** The relayer registry read up to 100 entries in one Multicall3 `eth_call` with a 30M gas limit. Restrictive public RPCs rejected the whole request, and the old logic dropped the failed chunk. A single malformed entry or a zero ENS resolver could also cause partial results to be cached as complete.
+## 3. Multicall3 中继发现问题
 
-**Fix:** `services/registry/index.js` now uses:
+**原来的问题：**
 
-- initial batches of 20 instead of 100;
-- a 10M `eth_call` gas limit instead of 30M;
-- recursive splitting of failed batches, for example 20 to 10 to 5;
-- per-call failure isolation through `allowFailure`;
-- no caching of partial results;
-- both halves and all subsequent chunks are always probed after a rejection, so an unavailable entry at the first or a middle position cannot skip healthy siblings;
-- node-wide transport/rate-limit errors (HTTP 429, timeout, connection failure, gateway/unavailable response) are classified as fatal for that validation pass and stop further chunk calls instead of recursively amplifying requests; unknown rejection/capacity errors still isolate possible poison entries by splitting;
-- cache keys based on the actual relayer identity list rather than list length;
-- in-flight request deduplication and defensive copies of cached results.
+- 一次读取太多中继、请求 gas 上限太高，部分公共 RPC 会直接拒绝整批请求。
+- 旧逻辑可能丢掉失败的一批，或者因为一个坏条目、一个空 ENS 解析器，把不完整列表当成完整结果缓存。
+- 遇到整个节点限流或宕机时，继续拆批只会把请求放大。
 
-## 6. Relayer version admission allowed incompatible mainnet nodes and rejected the official sidechain image
+**怎么修的：**
 
-**Problem:** Mainnet accepted relayers with old fee policies, including `4.1.6` and `4.1.7`, which are not aligned with the new `0.05 gwei` tip floor. The sidechain policy rejected every prerelease version, which excluded the Docker Hub v5 relayer `5.0.0-beta.12`.
+- 初始批量从 100 降到 20，请求 gas 上限从 3000 万降到 1000 万。
+- 只有明确是批量过大或容量问题时才拆成小批，例如 20 → 10 → 5。
+- 每一条允许单独失败，一个坏条目不会破坏其他健康中继的结果。
+- 一批失败后会继续检查两半和后续所有批次，不会跳过前面的位置。
+- HTTP 429、超时、断网、网关不可用、限流等整节点错误会立即停止本轮检查，不再越拆越多。
+- 不缓存不完整结果；缓存按真实中继身份列表区分，并做请求去重和副本保护。
 
-**Fix:** Version admission was centralized in `utils/relayerCompatibility.js`.
+## 4. Relayer 版本准入
 
-- Mainnet accepts stable `4.x` versions from `4.1.8` onward and explicitly blocks `4.1.6` and `4.1.7`, along with older versions and prereleases.
-- Sidechains accept stable `5.x` versions and the exact verified prerelease `5.0.0-beta.12`.
-- Arbitrary prereleases and incompatible major versions are rejected.
+**原来的问题：** 主网允许了手续费策略不兼容的旧中继；侧链又拒绝所有预发布版本，把官方 Docker 镜像 `5.0.0-beta.12` 也挡在了外面。
 
-The mainnet `4.1.6` and `4.1.7` exclusions are intentional; their rationale is described in section 14.
+**怎么修的：**
 
-## 7. Reward account binding was inconsistent
+- 版本规则集中到一个工具里统一判断，不再各处各写一套。
+- 主网接受 `4.1.8` 及以上的稳定 `4.x` 版本，明确拒绝 `4.1.6`、`4.1.7`、更旧版本和预发布版本。
+- 侧链接受稳定 `5.x`，以及经过验证的指定预发布版本 `5.0.0-beta.12`。
+- 任意其他预发布版本和不兼容的大版本都会被拒绝。
 
-**Problem:** `rewardAccount` was checked against the registered relayer only on mainnet, using a case-sensitive comparison. The old check also relied on a network-specific condition spread through the status action.
+为什么单独屏蔽 `4.1.6` 和 `4.1.7`，见第 14 节。
 
-**Fix:** Reward-address policy is explicit.
+## 5. 非主网不再强制绑定 rewardAccount
 
-- On mainnet, a known registered relayer must advertise a `rewardAccount` equal to its registered address, compared case-insensitively.
-- Custom mainnet relayers remain exempt because they have no registered address.
-- Sidechain relayers are not required to use the registered owner as `rewardAccount`; they may use a separate reward address.
-- The on-chain check that the registered event address matches the Aggregator owner remains in place.
+**原来的问题：** `rewardAccount` 只在主网检查，而且区分大小写；规则散落在不同网络判断里，不够明确。
 
-## 8. Injected wallet connection supported only one effective provider
+**怎么修的：**
 
-**Problem:** All injected-wallet choices used `window.ethereum`. When several extensions were installed, only the provider exposed on that global could be reached, and wallet identity relied on flags such as `isMetaMask`. WalletConnect v1 was obsolete and WalletConnect v2 would introduce a project ID and relay dependency.
+- 主网：有注册地址的中继，必须把自己的注册地址填成 `rewardAccount`，比较时忽略大小写。
+- 主网的自定义中继没有注册地址，仍按自定义规则处理。
+- 侧链：不强制把注册地址填成 `rewardAccount`，可以使用单独的奖励地址。
+- 链上“注册事件地址必须是 Aggregator owner”的检查继续保留。
 
-**Fix:** Injected browser wallets are discovered through EIP-6963 without WalletConnect.
+## 6. 注入式浏览器钱包改用 EIP-6963 发现
 
-- `plugins/eip6963.js` starts client-only discovery by listening for `eip6963:announceProvider` and dispatching `eip6963:requestProvider`.
-- `services/injectedWallets.js` stores `{uuid, name, icon, rdns, provider}`. Provider objects stay outside Vuex.
-- Vuex stores only `{uuid, name, icon, rdns}` metadata plus the selected UUID and RDNS.
-- The connect modal renders the wallets actually discovered and their icons.
-- `this.$provider.initProvider` receives the selected provider through a managed facade, so all requests go to that wallet.
-- A legacy `window.ethereum` entry is exposed only when no EIP-6963 wallet announces. Saved wallets that disappear are not silently replaced.
-- UUID/RDNS selection is persisted and restored on reload.
-- Saved legacy `metamask` sessions try EIP-6963 `io.metamask` first, then migrate through the legacy injected entry; old injected MetaMask exposing `isMetaMask` is identified as `io.metamask` for capability checks. Old generic/mobile wallet names resume through the legacy entry instead of being unconditionally logged out.
-- The provider selection is committed before cold-load unsupported-chain detection, so `checkMismatchNetwork` can resolve the saved provider and display the network mismatch state.
-- EIP-6963 discovery does not imply MetaMask's encryption API support. All injected wallets default to `isPartialSupport:true`; only the `io.metamask` RDNS is treated as full on-chain-account support. Other wallets keep recovery-key backup available without offering unsupported `eth_getEncryptionPublicKey`/`eth_decrypt`.
-
-WalletConnect was removed completely: its connector service, store branches, reconnection flow, socket listeners, button, styles, icon, environment variable, and `@walletconnect/web3-provider` dependency were deleted. Only cleanup of old `walletconnect` browser storage remains, so stale sessions are discarded and the user reconnects with an injected wallet.
-
-## 9. Wallet initialization and event listeners caused duplicate or stale behavior
-
-**Problem:** During connection, `onSetInitializeData` could start a second initialization before the first one marked the session initialized. This registered duplicate account and chain listeners. The underlying `nuxt-web3-provider` also kept its own reload listeners after logout or a wallet switch, so an event from an inactive wallet could reload the page.
-
-**Fix:** In `store/metamask.js`:
-
-- the session is marked initialized before `onNetworkChanged` runs;
-- a managed provider facade tracks both the application's listeners and the internal listeners attached by `nuxt-web3-provider`;
-- logout and wallet switches remove all tracked listeners from the old provider;
-- `chainChanged` uses the chain ID from the event instead of a captured initial value.
-- Cold-load migration commits the discovered wallet selection before checking its chain. Mismatch detection now compares the wallet-reported chain with the application's selected network instead of comparing two values from the same wallet. An unsupported wallet chain sets the mismatch warning and returns without starting a second initialization or deleting the saved provider selection.
-
-The wallet buttons were also simplified so only the real EIP-6963 icon is rendered. The inherited empty `::before` icon was removed and the icon was set to 36 by 36 pixels.
-
-## 10. Mainnet gas lookup called a discontinued third-party API
-
-**Problem:** When the mainnet EIP-1559 estimate failed, the legacy fallback in `@tornado/gas-price-oracle` requested `https://etherchain.org/api/gasnow`. That service is discontinued, caused CORS errors, leaked a user request to a third party, and delayed the next fallback.
-
-**Fix:** `utils/gasOracle.js` configures the mainnet oracle created in `store/fees.js`:
-
-- the reduced `minPriority` tip floor remains `0.05 gwei`;
-- the Etherchain entry is removed from `offChainOracles`;
-- the EIP-1559 primary path remains;
-- if EIP-1559 estimation fails, fallback proceeds to the on-chain Chainlink oracle and then the configured RPC gas price without calling Etherchain.
-
-## 11. A fresh browser could report a false new-version notice
-
-**Problem:** The layout displayed the new-version notice whenever the notification flag was empty, including the first visit in a clean browser.
+**原来的问题：** 所有注入钱包都抢同一个 `window.ethereum`。装了多个插件时，只能连到最终占住这个全局变量的那个；识别钱包也依赖 `isMetaMask` 等标记。旧 WalletConnect v1 已过时，v2 又要额外项目 ID 和中继服务。
 
-**Fix:** `utils/versionNotice.js` records the deployed application version in `seenAppVersion`.
+**怎么修的：**
 
-Browsers from the previous UI with the legacy `hasNotify` flag but no `seenAppVersion` are treated as returning users (`legacy-notified` baseline), so the first upgraded visit can announce the commit change. Truly fresh browsers still establish a silent baseline.
+- 使用 EIP-6963 标准发现浏览器钱包，监听钱包公告并主动请求钱包列表。
+- 每个钱包用 UUID、名称、图标、RDNS 和 provider 标识；provider 对象不放进 Vuex，只保存必要元数据和当前选择。
+- 连接弹窗显示真实发现的钱包和图标，选中哪个，后续所有请求就发给哪个 provider。
+- 只有完全没有 EIP-6963 钱包公告时，才提供旧 `window.ethereum` 兼容入口。
+- 选中的钱包在刷新后恢复；已保存的钱包暂时消失时，不会偷偷换成别的钱包。
+- 旧版本保存的 `metamask` 会话优先寻找官方 `io.metamask`，找不到再迁移到旧注入入口；暴露 `isMetaMask` 的旧 MetaMask 仍按 `io.metamask` 识别。
+- 旧 `generic`、移动钱包等名称迁移到通用旧注入入口，不再直接强制登出。
+- EIP-6963 只能证明“这是一个可选钱包”，不代表支持 MetaMask 的加密账户接口。因此只有 `io.metamask` 被视为完整支持，其他注入钱包默认部分支持：可以正常连接和备份恢复密钥，但不会调用它们不支持的加解密接口。
+- 完整删除 WalletConnect v1 的连接器、依赖、界面、图标和环境变量，只保留清理旧浏览器存储的逻辑，让旧会话自然失效后重新连接注入钱包。
 
-- A first visit only establishes a baseline.
-- Reopening the same deployed version does not notify.
-- A notice appears only for a returning browser when the deployed version changes.
-- Debug or missing versions and unavailable local storage fail silently.
+## 7. 钱包初始化和事件监听器重复或过时
 
-## 12. The static event-cache updater could silently keep incomplete and stale data
+**原来的问题：**
 
-**Problem:** Published `static/events/*.json.gz` files are point-in-time snapshots. The old `scripts/updateEvents.js` refreshed them with a single legacy RPC path: fixed 10,000-block `eth_getLogs` ranges through the first configured RPC. Public providers rejected requests with `request exceeds the allowed range or size` or a block-range server limit. The helper caught each error, logged it, did not retry a smaller range, and still allowed the caller to write the merged cache. That could leave missing deposits or withdrawals, stale snapshots, incorrect leaf-index continuity, or a Merkle tree that did not match mainnet. The browser runtime has Graph and RPC delta logic, but that does not repair an incomplete offline snapshot before publication.
+- 第一次初始化还没标记完成，就可能启动第二次初始化，导致账户和链变化监听器注册两遍。
+- 底层 Web3 provider 自己挂的 reload 监听器在登出或换钱包后没清掉，旧钱包的事件可能仍刷新页面。
+- 冷启动连接不支持的网络时，程序先拿错值比较，误以为网络正常，又启动一次初始化，可能删掉已保存的钱包选择。
 
-**Fix:** The event refresh was changed to **The Graph historical backfill + adaptive RPC head + on-chain validation + atomic replacement**.
+**怎么修的：**
 
-- Added `scripts/helpers/graphBackfill.js`.
-  - Calls The Graph directly from Node with native `fetch`; it does not depend on browser storage or the frontend Apollo client.
-  - Reads `_meta.block.number` to determine the indexed height.
-  - Backfills deposits and withdrawals with `blockNumber_gte` and `blockNumber_lte`.
-  - Paginates with immutable entity IDs through ordered `id_gt` cursors instead of `skip` or overlapping block-number pages.
-  - Checks HTTP and GraphQL errors, retries transient failures with exponential backoff, and throws on failure instead of returning partial pages.
-  - Supports `GRAPH_API_KEY` for the gateway key.
-- Added `scripts/helpers/eventRanges.js` for the recent RPC tail.
-  - The last 10 blocks are reserved for RPC by default through `UPDATE_RPC_TAIL_BLOCKS`; they do not rely solely on Graph's indexing edge.
-  - Each initial RPC request covers at most 10,000 blocks.
-  - Errors indicating a range or response-size limit recursively split the inclusive range in half.
-  - Rate-limit and transient errors retry the same range with exponential backoff.
-  - A single block that still cannot be fetched is fatal; the updater no longer skips a failed chunk.
-- Reworked `scripts/updateEvents.js`.
-  - Deposits merge from the cached tail. Withdrawals always rebuild from the full Graph history beginning at the deployment block, filling historical holes left by old RPC updaters. Fresh Graph/RPC records are authoritative and replace cached metadata.
-  - If a previously cached withdrawal is absent from the fresh Graph/RPC result, the updater reads its on-chain transaction receipt, requires a successful transaction and matching pool `Withdrawal` event/nullifier, and recovers authoritative `to`, `fee`, block number and block timestamp. Missing receipts/logs abort; stale cached fields never override fresh metadata.
-  - A missing gzip cache initializes empty at the deployment block; a corrupt existing gzip aborts instead of being treated as empty.
-  - Merges the existing snapshot, Graph historical events, and RPC-tail events.
-  - Deduplicates deposits by `leafIndex` and withdrawals by `nullifierHash`; conflicting duplicates abort the update.
-  - Deposit validation requires `leafIndex` to be continuous from zero, valid commitments and transaction hashes, and monotonic block numbers.
-  - Withdrawal validation requires unique nullifiers, valid recipients and transaction hashes, and monotonic block numbers.
-  - On-chain deposit validation calls `nextIndex()` and `getLastRoot()` at the fixed target snapshot block. The merged event count must equal `nextIndex`, and the locally rebuilt MiMC Merkle root must equal the contract's last root.
-  - On-chain withdrawal validation checks a deterministic sample of merged nullifiers with `isSpent(bytes32)` in addition to the complete uniqueness/structure checks.
-  - Output is published only after all validations pass: both plain JSON and the canonical `.json.gz` are written to temporary files, the gzip is inflated and checked, then renamed into place with the canonical gzip last. Runtime and tree readers therefore see the old complete snapshot or the new complete snapshot. Any Graph, RPC, continuity, count, or root failure exits non-zero and leaves the existing canonical cache untouched.
-  - RPC retries are bounded per failed range; only confirmed range/size errors are split, preventing persistent rate limits from recursively multiplying requests.
-  - The encrypted-note updater now uses The Graph `encryptedNotes` backfill plus the adaptive strict RPC tail. Failed RPC chunks throw instead of being swallowed, events are validated/deduplicated, and canonical JSON plus gzip are published through temporary renames only after the fetch succeeds. Its resume checkpoint is the maximum cached block (encrypted notes are stored newest-first), avoiding a rescan from the oldest cached event. `update:zip` validates encrypted-note and event gzip files directly with missing files disallowed and fails on corrupt/non-array/duplicate artifacts; its async entrypoint has an explicit catch and non-zero exit code.
-  - Graph requests use the project's explicit `node-fetch` dependency. The per-attempt deadline covers response headers and body parsing, passes `timeout` and an abort signal to the transport, and keeps the updater compatible with Node 14.
-  - `UPDATE_RPC_URL` selects a dedicated or archival RPC for the refresh without editing `networkConfig.js`. `UPDATE_EVENTS_OUTPUT_DIR` allows a local dry run without replacing tracked caches. `scripts/helpers/download.js` also respects the RPC override for the separate encrypted-note updater.
+- 先标记会话已初始化，再处理网络变化。
+- 用一个统一托管层记录程序自己挂的监听器和底层库挂的监听器，登出和换钱包时全部从旧 provider 移除。
+- `chainChanged` 事件直接使用事件带来的新链 ID，不再使用初始化时的旧值。
+- 冷启动先保存找到的钱包，再比较“钱包实际所在链”和“应用选择的网络”。
+- 不支持的网络只显示网络不匹配提示并停止继续初始化，保留已保存的 provider、UUID、RDNS，不启动第二次初始化。
+- 钱包按钮只显示真实的 36×36 EIP-6963 图标，去掉继承来的空 `::before` 图标。
 
-The refresh remains a separate pre-build step. Because `update:events` publishes canonical gzip directly, `yarn update:tree` can consume the refreshed cache immediately. `update:zip` no longer overwrites event gzip files from stale plain JSON; it validates the canonical event files and handles other legacy compressed artifacts. Then generate the static build, validate it, and publish a new CID. The event updater does not silently reuse an old validated file after a failure.
+## 8. 主网 gas 查询删除旧版回退服务
 
-## 13. Mainnet RPC startup selection accepted unreachable or unsuitable endpoints
+**原来的问题：** 主网 EIP-1559 估算失败时，旧版 gas oracle 会请求已经停止服务的 `https://etherchain.org/api/gasnow`。这会产生跨域错误、把用户请求发给第三方，还拖慢后续回退。
 
-**Problem:** Mainnet configured eight public RPC candidates and selected the first one for which `eth_getChainId` succeeded. That did not establish a fresh synced block, working contract calls or EIP-1559 fee support. Candidates also change availability, rate limits and CORS policy over time. Replacing a failed user-selected custom RPC with a predefined public endpoint could silently violate the user's RPC/privacy choice.
+**怎么修的：**
 
-**Fix (phase one, startup only):**
+- 从离线回退列表里删除 Etherchain。
+- 主网 `0.05 gwei` 最低小费规则保留。
+- 优先使用 EIP-1559；失败后依次使用链上 Chainlink 和当前 RPC 的 gas price，不再访问 Etherchain。
 
-- Added `utils/rpcHealth.js`.
-  - Sends bounded JSON-RPC probes with a 2.5 second deadline per request and structured timeout/HTTP/JSON-RPC errors.
-  - Checks `eth_chainId`, latest block number/timestamp/base fee, a read-only `eth_call`, `eth_feeHistory` for one recent block at P50, `eth_maxPriorityFeePerGas` and `eth_gasPrice`.
-  - Requires the expected chain, a fresh non-future block, successful `eth_call` and valid `eth_feeHistory` base fees. Missing optional `maxPriority` or `gasPrice` marks the node `degraded` rather than rejecting it.
-  - Returns measured capability observations and latency. Unmeasured `getLogs` and archive-state capabilities are explicitly `null`, not false; no claim is made about maximum log range.
-  - Does not poll in the background, route individual requests or retry fee/price calculations on another endpoint.
-- Updated mainnet defaults in `networkConfig.js`.
-  - Keeps four candidates that were probed live at implementation time: PublicNode, dRPC, SentioRPC and Pocket. PublicNode is the initial preferred candidate.
-  - Removed the duplicate MEV Blocker entries and endpoints that failed the probe (bad gateway, HTTP 410, HTTP 429 or dead DNS) from the default list.
-  - Adds mainnet `rpcHealth` thresholds (`timeoutMs`, `maxBlockAgeMs`). This is a point-in-time operational choice, not a guarantee of future availability or privacy.
-- Updated `store/settings.js`.
-  - Mainnet checks use the new health observations. When the saved predefined endpoint fails, configured candidates are probed sequentially in priority order and stop at the first healthy node. Degraded nodes are only retained if no healthy candidate exists. This preserves healthy-over-degraded preference without disclosing one failed lookup to every public provider simultaneously.
-  - Freshness prefers the RPC response's HTTP `Date` header over the local device clock, avoiding false stale/future rejection when a user's clock is skewed; providers/mocks without that header fall back to local time.
-  - Records RPC provenance (`default` or `custom`). A failed custom RPC throws the existing RPC-down error and does not fall through to predefined candidates or overwrite the saved choice. A custom RPC missing only optional fee methods remains usable as degraded.
-  - Sidechain selection retains its existing `Web3.getChainId` path in this phase.
+## 9. 新版本提示误报和旧用户升级提示
 
-This is intentionally not the full Capability-aware RPC Pool. Once a startup choice succeeds it remains fixed; a runtime failure does not auto-switch. Fees/price actions, quote/proof lifecycle, Web3 provider and relayer submission are unchanged. Full runtime failover and capability routing remain separate future work.
+**原来的问题：** 只要通知标记为空就显示“有新版本”，所以全新浏览器第一次打开也会误报。
 
-### 13.1 Verification performed
+**怎么修的：**
 
-- The full regression suite passed: 13 suites and 157 tests. This includes the original RPC health/selection tests plus coverage for stale-note identity, proof/relayer binding, expected-note forwarding before oracle calls, wallet-proof preservation, inherited token-key rejection, Multicall poison positions, node-wide RPC failures without request amplification, bounded RPC retries, missing/corrupt cache initialization, canonical gzip publication, sequential private RPC fallback, HTTP Date freshness under a skewed local clock, newest-first encrypted-note checkpoints, legacy MetaMask identification, Graph body-stall deadlines, encrypted-note Graph mapping, and one-shot wallet fee fallback.
-- ESLint on the changed files, `git diff --check`, and the Node 20 `yarn build:lts` production build passed.
-- A live probe through the committed health utility checked PublicNode, SentioRPC, Pocket and dRPC. All four returned the same recent mainnet block and passed the required `eth_call` and `eth_feeHistory` checks. PublicNode, SentioRPC and Pocket were `healthy`; dRPC was `degraded` because its optional priority-fee suggestion failed transiently in that sample. It remained valid and ranked after healthy candidates.
-- Unmeasured `getLogs` and archive-state capabilities stayed `null`. The probe did not submit transactions or change proof/wallet behavior.
-- A live dry run of the hardened updater rebuilt all four mainnet ETH withdrawal histories from deployment through block 26,744,054. Fresh Graph records were authoritative; 24 / 14 / 7 / 5 cached-only withdrawals for 1 / 10 / 0.1 / 100 ETH were absent from that Graph snapshot and were successfully recovered from verified on-chain receipts/logs. Final unique counts were 74,395 / 97,590 / 80,868 / 49,728 for 0.1 / 1 / 10 / 100 ETH. The recent RPC tail and on-chain spent samples passed, and written canonical gzip files loaded through the existing cache reader.
-- A live incremental ETH deposit run validated four pools against on-chain `nextIndex` and rebuilt MiMC roots through block 26,744,085 and published both artifacts. Graph requests ran through the explicit `node-fetch` transport. Dry-run artifacts were written only under `/tmp`.
-- A live encrypted-note helper probe fetched 13 `EncryptedNote` events from a small recent mainnet range and returned only typed events; pointing it at an unreachable RPC rejected with `Invalid JSON RPC response` instead of returning the sentinel partial input. A live Graph transport probe returned metadata plus 224 deposits over a small range through the abortable node-fetch path.
-- All seven release chains were refreshed into `/tmp/release-refresh` first, then installed: 84 Deposit/Withdrawal snapshots plus 7 encrypted-note snapshots. Deposit snapshots passed on-chain `nextIndex` and rebuilt root checks; Withdrawal snapshots passed uniqueness, recovered cached-only receipts where Graph lagged, and on-chain spent samples. Empty native pools are accepted only with zero events and zero on-chain deposit count.
-- Strict `yarn update:zip` completed exit 0 over 84 event logs and 7 encrypted-note logs, validating all release-chain canonical gzip files and the generated native tree slices/bloom artifacts. Tree rebuilds for all seven chains completed exit 0; empty native pools are skipped instead of failing BloomFilter construction.
-- Default `yarn test` coverage collection completes after removing unsupported optional chaining syntax from the wallet modal. Coverage currently instruments only untested Vue components and therefore reports zero percentages, so it is not used as a quantitative threshold.
+- 记录当前已看到的应用版本 `seenAppVersion`。
+- 全新浏览器第一次打开只建立基线，不弹提示；同一个版本再次打开也不提示。
+- 只有老用户检测到部署版本变化时才提示。
+- 旧版本留下 `hasNotify`、但没有版本记录的浏览器，视为老用户，升级到新提交后的第一次打开会正常提示。
+- 调试版本、缺少版本或无法使用本地存储时安静失败，不弹错。
 
-### 13.2 Release decision on runtime RPC failure
+## 10. 静态事件、加密备注和 Tree 缓存
 
-This static release accepts startup-only RPC selection as a documented availability limitation. It does not transparently switch a selected RPC in the middle of a fee quote or proof. If the chosen public endpoint fails after startup, gas/price refreshes can fail until retry/reload; proof safety is unaffected because proofs remain bound to their final quote and relayer. No controlled public RPC domain/proxy is available in the repository deployment, so a controlled primary could not honestly be declared live. A later release should add either that controlled entrypoint or operation-level Fees/Token-price failover with quote invalidation. The seven static release chains are listed in `releaseChains`; `updateZip` strictly validates only those published artifacts.
+### 10.1 旧刷新工具可能静默留下残缺数据
 
-### 13.3 Wallet fee fallback and browser smoke verification
+**原来的问题：** 静态事件缓存是一份时间点快照。旧刷新工具固定每次向第一个 RPC 查询 10,000 个区块，公共 RPC 常因范围或响应过大而拒绝。辅助函数把这个错误吞掉后，主流程仍然合并并写出缓存，可能留下缺失提现、错误 leafIndex、过期数据或和链上不一致的 Merkle 树。
 
-The wallet `eipDisable` retry is no longer an unchanged recursive call. `buildWalletGasParams` removes all fee fields on an explicit EIP-1559-rejection retry so the wallet chooses its legacy fee; the retry is attempted at most once. Mainnet `2 * baseFee + tip` and sidechain passthrough are covered by unit tests.
+### 10.2 改成 Graph 回填历史、RPC 补最新区块
 
-Real headless Google Chrome tests against a freshly generated production build verified:
+**怎么修的：**
 
-- saved legacy `metamask` restores through `legacy-injected`, is identified as `io.metamask`, logs in with the mock account and remains full-support;
-- saved legacy `generic` restores through the legacy provider as partial-support and does not offer full encryption capability;
-- a cold-loaded EIP-6963 provider on unsupported chain `0x2711` sets `mismatchNetwork=true`, shows the mismatch banner, preserves `provider=injected` plus saved UUID/RDNS, and raises no page exception or console error.
+- 用 The Graph 按不可变 ID 分页，从部署区块回填 Deposit 和 Withdrawal。
+- 最近 10 个区块默认留给 RPC，避免只依赖 Graph 的索引边缘。
+- RPC 每次最多查 10,000 个区块；确认是范围或响应大小错误时递归拆半；限流和临时故障只对同一范围有限次退避重试。
+- 单个区块仍然查不到就终止，不再跳过失败区间。
+- Graph 请求有覆盖响应头和响应体的超时，并会中止请求；失败不会返回半页数据。
 
-## 14. Why mainnet relayers `4.1.6` and `4.1.7` are blocked
+### 10.3 Deposit 和 Withdrawal 用不同方法确认完整
 
-The exclusion of `4.1.6` and `4.1.7` is a deliberate compatibility policy, not an accidental version-check omission. Both can reject quotes from the new UI, but they do so for different reasons.
+**Deposit：**
 
-### 14.1 Different gas and priority-fee policy
+- 从缓存尾部增量合并，校验 leafIndex 从零连续、承诺和交易哈希有效、区块顺序正确。
+- 到固定的链上目标区块读取 `nextIndex()` 和 `getLastRoot()`。
+- 事件数量必须等于 `nextIndex`，本地重建的 MiMC Merkle root 必须等于链上最后 root。
+- 空池只有链上数量确实为零、空树 root 一致时才允许发布。
 
-- The updated mainnet frontend targets the Glamsterdam-era gas model and uses a `0.05 gwei` priority-fee floor. A higher RPC suggestion is still followed.
-- `4.1.6` uses the older mainnet fee policy with a `3 gwei` tip floor and older gas assumptions. The upgrade proposal records that `4.1.6` relayers reject quotes from the new UI.
-- `4.1.7` is not the legacy `3 gwei` policy: it already uses Glamsterdam dynamic gas with an `800,000` base gas limit and a `0.3 gwei` tip floor. Upstream confirms that this floor rejects quotes from the new UI when the live network suggestion is below it. The fee check requires the higher tip while the new frontend quotes with the lower floor.
+**Withdrawal：**
 
-Keeping these behaviors would require the client to maintain version-specific fee calculations, tip floors, gas defaults, and proof-time pricing. A quote computed for one policy may be too low for a node following another policy, or may overpay under the new model. Supporting both would therefore expand the client's compatibility branches and still leave a risk of fee rejection or inconsistent refunds.
+- 每次都从部署区块按完整 Graph 历史重建，权威新数据覆盖旧缓存字段，借此修复旧工具留下的历史空洞。
+- 如果旧缓存里有某笔提现，而这次新结果没返回，会去读取链上交易回执，确认交易成功、事件属于正确池、nullifier 对得上，再恢复真实的收款地址、手续费、区块和区块时间。找不到回执或日志就终止，不用旧字段冒充新数据。
+- 校验 nullifier 不重复、收款地址和交易哈希有效、区块顺序正确，并抽样调用链上 `isSpent` 验证确实已花费。
 
-### 14.2 Accepting `4.1.6` or `4.1.7` creates a harmful incentive
+### 10.4 加密备注改为 Graph 加 RPC，并修正续扫位置
 
-If the frontend continued to select `4.1.6` or `4.1.7` alongside newer relayers, operators could remain on the higher-tip policies of `3 gwei` or `0.3 gwei`. Old nodes paying a higher priority fee are more attractive to block builders, so they can win withdrawals against relayers that migrated to the new `0.05 gwei` policy. Relayers would then rationally stay on or revert to an older version.
+**原来的问题：**
 
-The frontend therefore refuses both versions instead of feeding that adverse selection. Migration requires the client admission policy and the relayer fleet to move forward together.
+- 只靠 RPC 扫描很慢，失败还可能被跳过后写出不完整文件。
+- 加密备注按新区块在前保存，旧代码却把数组最后一项当最新区块，导致每次都从很旧的区块重扫。
 
-### 14.3 Scope of the exclusion
+**怎么修的：**
 
-- Mainnet accepts stable versions from `4.1.8` onward; `4.1.6`, `4.1.7`, older versions, and prereleases are rejected.
-- `4.1.8` and `4.1.9` align the mainnet tip floor with the new UI at `0.05 gwei`.
-- The policy is enforced before a relayer is selected. An excluded node is not used as a fallback.
-- `4.1.7` may accept a quote when the live priority-fee suggestion is already at or above its floor, but it is not supported or selected because low-fee conditions cause rejection and its higher tip harms migration incentives.
-- This policy alone does not claim that every old relayer proof must fail. It states that these fee/tip behaviors are outside the supported release contract and would undermine migration if accepted.
+- 用 Graph 的 `encryptedNotes` 分页回填，再用严格 RPC 补最新尾部。
+- 续扫点改成缓存里最大的区块号，不再看数组最后一项。
+- 校验区块号、交易哈希和密文；失败直接退出，不写半成品。
+
+### 10.5 只有验证通过才替换文件
+
+**怎么修的：**
+
+- 先写临时 JSON 和 gzip，再检查 gzip 能正常解压，最后重命名到位，并让 canonical gzip 最后生效。
+- 读取方要么看到完整旧快照，要么看到完整新快照，不会看到只写了一半的 gzip。
+- 缺少缓存时允许首次初始化；已有缓存损坏、重复或结构错误则终止。
+- 更新后的事件gzip可以直接给 Tree 使用。
+
+### 10.6 Tree 和发布校验改为真正会失败
+
+**原来的问题：** Tree 脚本出错只打印日志仍然退出成功；旧压缩校验可能用过期 plain JSON 覆盖事件gzip，还会把缺失文件当空缓存。
+
+**怎么修的：**
+
+- `updateTree` 遇到 leafIndex、gzip压缩等错误会抛错并以非零状态退出；空原生池跳过，不让 BloomFilter 因零条数据报错。
+- `update:zip` 只校验 canonical gzip，不再从旧 plain JSON 反向覆盖。
+- 缺失、损坏、gzip解不开、不是数组、有重复事件都会失败。
+- 同时检查原生池 Tree 的 bloom 和实际生成的 slice；库只生成非空 slice，所以 bloom 必须存在，非空池至少有 slice1，存在的 slice 都会解压并检查结构。
+- 明确把七条有静态制品的链列为 `releaseChains`：Ethereum、Optimism、BSC、Gnosis、Polygon、Arbitrum、Avalanche。ETC 和 Sepolia 仍可用于实时 Graph，但不在静态发布校验范围。
+
+## 11. 主网 RPC 启动选择
+
+**原来的问题：** 旧逻辑只要 `eth_chainId` 能返回，就认为 RPC 可用。实际可能拿到一个不同步、不能合约调用或不支持 EIP-1559 的节点。直接换掉用户自选 RPC，也会在用户不知情时改变其节点和隐私选择。
+
+**怎么修的（仅启动阶段）：**
+
+- 每个请求最多等 2.5 秒，分别检查链 ID、最新区块高度和时间、最新 base fee、一次只读合约调用、EIP-1559 费用历史、优先费建议和 gas price。
+- 区块太旧、未来区块、链不对、合约调用失败或费用数据非法，都判为不可用。
+- 缺少可选的优先费或 gas price 只降为“可用但不完整”，不会直接丢弃。
+- 主网默认候选改为实际探测过的 PublicNode、dRPC、SentioRPC 和 Pocket，PublicNode 排第一；删掉重复和不健康的旧地址。
+- 保存的公共节点失败时，按优先级一个一个试，遇到第一个健康节点就停；只有都没有健康节点时才使用降级节点。不会同时把所有请求发给全部公共节点。
+- 判断区块新旧时优先使用 RPC 返回的 HTTP `Date`，避免用户电脑时钟不准被误判；没有这个响应头时才用本机时间。
+- 明确区分默认 RPC 和用户自定义 RPC。自定义 RPC 失败就提示原来的节点错误，不会偷偷改用公共节点，也不会覆盖用户保存的选择。
+
+### 11.1 运行中 RPC 故障的处理决定
+
+**本次发布明确接受：只在启动时选 RPC，运行中不自动切换。**
+
+原因：仓库没有部署受控公共 RPC 域名或反向代理，不能声称“受控主 RPC 已上线”。在报价和证明生成之间偷偷换节点，还需要额外处理旧报价失效和证明重绑定，不能用一个全局透明代理草率代替。
+
+已知影响仅是可用性：
+
+- 启动后选中的公共 RPC 如果故障，gas 和代币价格刷新可能失败，直到用户重试或刷新页面。
+- 已经绑定的提现报价、证明和中继不会被切换到别的节点或中继，资金参数正确性不受影响。
+
+后续版本应二选一：部署受控主 RPC/同源代理作为首选，或者为手续费和代币价格做操作级故障转移，并在切换时让旧报价失效。
+
+## 12. 钱包不支持 EIP-1559 时的无效重试
+
+**原来的问题：** 钱包报错提到 `EIP-1559` 时，程序会带着 `eipDisable: true` 再调用一次发送函数，但函数根本没使用这个参数。重试仍然发送同样的费用字段，可能反复递归。
+
+**怎么修的：**
+
+- 把钱包费用参数整理成独立函数。
+- 正常主网 EIP-1559 报价仍按 `2 × baseFee + tip` 留出 base fee 上涨空间，且不修改原始状态对象。
+- 主网没有 EIP-1559 估算时，去掉 legacy gasPrice，让钱包自行估算。
+- 明确收到 EIP-1559 拒绝并重试时，删除 `maxFeePerGas`、`maxPriorityFeePerGas` 和 `gasPrice`，让钱包自己选择 legacy 费用。
+- 最多只重试一次；重试后仍失败就直接报错，不再递归。
+- 非主网正常保持原来的费用参数。
+
+## 13. 实际验证结果
+
+### 13.1 自动测试、静态检查和构建
+
+- 回归测试：13 个测试套件、157 个测试全部通过。
+- 修改文件的 ESLint 检查通过。
+- `git diff --check` 通过。
+- Node 20 生产构建通过；最终还用 `yarn generate:lts` 生成包含刷新后缓存的 `dist/`。
+
+测试覆盖包括：费用过期和跨备注串用、中继和证明绑定、自定义退款、Multicall3 毒条目和整节点故障、RPC 重试边界、缓存完整性、顺序 RPC 切换、HTTP Date、Graph 请求体超时、Graph 加密备注映射、旧MetaMask识别、一次性的钱包费用回退等。
+
+### 13.2 七条发布链的真实数据刷新
+
+先把结果全部写到临时目录，确认成功后才替换仓库缓存：
+
+- 84 个事件gzip：42 个 Deposit 实例、42 个 Withdrawal 实例。
+- 7 个加密备注gzip。
+- 四个主网 ETH 池、Optimism、BSC 等七条链的全部非空原生池 Tree 重建成功；空池按规则跳过。
+
+验证结果：
+
+- Deposit：数量等于链上 `nextIndex`，本地重建 root 等于链上 `getLastRoot`。
+- Withdrawal：从部署区块全量重建，nullifier 不重复，Graph遗漏但旧缓存存在的提现通过链上回执恢复，再抽样确认已花费。
+- 空池：只有链上数量为零、空树 root一致时才发布，不会把真正缺失数据的非空池当空池。
+
+实际刷新后的加密备注总数：
+
+```text
+Ethereum   3334 → 8229
+Optimism     33 →   37
+BSC       13674 → 14494
+Gnosis      362 →  362（没有新增）
+Polygon    2631 → 2669
+Arbitrum    481 →  509
+Avalanche   918 →  926
+```
+
+### 13.3 严格发布校验
+
+- 七条链的 `updateTree` 全部退出码 0；空池跳过，其余池生成 bloom 和对应非空 slices。
+- `yarn update:zip` 实际退出码 0。
+- 共读取验证 84 个事件日志、7 个加密备注日志及对应 Tree artifacts，无缺失或损坏。
+
+### 13.4 真实浏览器冒烟
+
+使用真实 Headless Google Chrome 打开刚生成的本地生产站点，注入模拟的 EIP-1193 钱包，测试三种旧会话/异常场景。
+
+**旧 MetaMask：**
+
+- 旧 `provider=metamask` 会话通过 `legacy-injected` 恢复。
+- 被识别为 `io.metamask`，账户成功登录，仍是完整支持，不是部分支持。
+- 页面异常 0，控制台错误 0。
+
+**旧 generic 钱包：**
+
+- 旧 `provider=generic` 会话通过通用旧入口恢复并登录。
+- 保持部分支持，不会错误调用只有 MetaMask 才支持的加密接口。
+- 页面异常 0，控制台错误 0。
+
+**冷启动不支持的网络：**
+
+- 保存一个 EIP-6963 钱包，模拟钱包当前在不支持链 `0x2711`。
+- 页面显示“应用网络与钱包网络不一致”的横幅。
+- 已保存的 `provider=injected`、UUID、RDNS 都保留。
+- 没有启动第二次初始化，没有页面异常，也没有控制台错误。
+
+### 13.5 仍存在的非阻断边界
+
+- 覆盖率工具目前只统计没有直接单测的 Vue 组件，报告为零，不能当作量化门禁；真正回归以157个测试为准。
+- 运行中 RPC 不自动切换是本次明确接受的可用性限制，详见 11.1。
+- 静态缓存是时间点快照；发布后链上继续产生事件属于正常现象，不表示这次发布文件有错。
+
+## 14. 为什么主网 `4.1.6` 和 `4.1.7` 中继被屏蔽
+
+这是有意设置的兼容规则，不是版本比较写漏。
+
+### 14.1 它们的收费策略和新界面不同
+
+- 新主网前端使用新的 gas 模型，最低优先费是 `0.05 gwei`；如果 RPC 建议更高，会跟随更高的建议。
+- `4.1.6` 仍使用旧的 `3 gwei` 最低小费策略和旧 gas 假设，会拒绝新界面的报价。
+- `4.1.7` 已使用新的动态 gas 模型和 800,000 基础 gas，但最低小费仍是 `0.3 gwei`。网络建议低于它时，它也会拒绝新界面的报价。
+
+如果同时支持它们，前端就要永远保留多套旧版本手续费计算、最低小费和 gas 默认值；同一份证明还可能对某个版本太低、对另一个版本多付，复杂又容易出错。
+
+### 14.2 继续兼容旧节点会伤害迁移
+
+旧节点愿意付更高小费，更容易被区块构建者选中。如果新界面继续把 `3 gwei` 或 `0.3 gwei` 的旧节点和新节点一起提供给用户，中继运营者就有理由留在旧版本，甚至从 `0.05 gwei` 回退到旧策略。因此前端直接不选择这两个版本，让客户端规则和中继升级一起向前走。
+
+### 14.3 屏蔽范围
+
+- 主网只接受 `4.1.8` 及以上的稳定 `4.x`。
+- `4.1.6`、`4.1.7`、更旧版本和预发布版本都不选，也不作为备用节点。
+- `4.1.8` 和 `4.1.9` 已把主网最低小费对齐到新界面的 `0.05 gwei`。
+- `4.1.7` 在某次网络建议刚好较高时可能能接受报价，但低费时仍会失败，而且继续使用它会破坏迁移激励，所以仍列为不支持。
