@@ -110,9 +110,11 @@ range/size errors are recursively split. `update:encrypted`, `update:tree`,
 `yarn update:encrypted` now uses the same bounded adaptive RPC reader. An RPC
 failure aborts instead of writing a partial encrypted-note cache. After all
 events are fetched and validated, both plain JSON and canonical `.json.gz` are
-published through temporary-file renames. `yarn update:zip` validates the
-canonical gzip artifact for encrypted notes and event caches; corrupt/duplicate
-files fail the command instead of being treated as empty.
+published through temporary-file renames. Its incremental checkpoint uses the
+maximum cached block because encrypted notes are stored newest-first.
+`yarn update:zip` validates the canonical gzip artifact for encrypted notes and
+event caches; missing, corrupt, non-array or duplicate files fail the command
+instead of being treated as empty.
 
 `UPDATE_EVENTS_OUTPUT_DIR=/tmp/.../` also redirects encrypted-note output for a
 dry run. `UPDATE_RPC_URL` should point to a reliable RPC with the required log

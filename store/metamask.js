@@ -204,11 +204,15 @@ const actions = {
 
     commit('SET_MISMATCH_NETWORK', isMismatch)
   },
-  async checkMismatchNetwork({ dispatch, getters }, netId) {
+  async checkMismatchNetwork({ state, dispatch, getters }, providerNetId) {
     try {
       const provider = getters.getEthereumProvider()
       const chainId = await provider.request({ method: 'eth_chainId' })
-      const isMismatch = Number(netId) !== hexToNumber(chainId)
+      const walletNetId = typeof providerNetId === 'undefined' ? hexToNumber(chainId) : Number(providerNetId)
+      // Compare the wallet's chain with the application network. The caller's
+      // providerNetId is the chain reported by the wallet, not the desired app
+      // network; comparing the two provider values always produced false.
+      const isMismatch = Number(state.netId) !== walletNetId
 
       await dispatch('onSetInitializeData', isMismatch)
     } catch (err) {

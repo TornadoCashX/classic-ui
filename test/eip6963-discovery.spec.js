@@ -123,6 +123,22 @@ describe('EIP-6963 injected wallet discovery', () => {
     expect(registry.find({ uuid: LEGACY_INJECTED_UUID }).provider).toBe(legacy)
   })
 
+  test('identifies an older injected MetaMask as io.metamask for capability checks', () => {
+    jest.useFakeTimers()
+    const legacy = makeProvider('MetaMask Legacy')
+    legacy.isMetaMask = true
+    const win = new FakeWindow(legacy)
+    const registry = createInjectedWalletRegistry({ win, legacyDelay: 100 })
+    registry.start()
+    jest.advanceTimersByTime(100)
+
+    expect(registry.find({ uuid: LEGACY_INJECTED_UUID }).info).toMatchObject({
+      name: 'MetaMask',
+      rdns: 'io.metamask'
+    })
+    expect(registry.find({ rdns: 'io.metamask' }).provider).toBe(legacy)
+  })
+
   test('does not duplicate an EIP-6963 wallet through the legacy fallback', () => {
     jest.useFakeTimers()
     const provider = makeProvider('MetaMask')

@@ -1,6 +1,6 @@
 /* eslint-disable require-await */
 import { fetchEventsAdaptive, isRangeLimitError } from '@/scripts/helpers/eventRanges'
-import { fetchGraphBackfill } from '@/scripts/helpers/graphBackfill'
+import { fetchGraphBackfill, graphRequest } from '@/scripts/helpers/graphBackfill'
 
 const blocks = (from, to) =>
   Array.from({ length: to - from + 1 }, (_, index) => ({ blockNumber: from + index }))
@@ -137,6 +137,27 @@ describe('The Graph historical backfill', () => {
       transactionHash: '0x03'
     }
   ]
+
+  test('the Graph deadline also covers a response body that stalls after headers', async () => {
+    const fetchImpl = jest.fn(async () => ({
+      ok: true,
+      json: () => new Promise(() => {})
+    }))
+    await expect(
+      graphRequest({
+        endpoint,
+        query: '{ _meta { block { number } } }',
+        fetchImpl,
+        timeoutMs: 20,
+        maxRetries: 0,
+        backoffMs: 0
+      })
+    ).rejects.toThrow('Graph request timed out after 20ms')
+    expect(fetchImpl).toHaveBeenCalledWith(
+      endpoint,
+      expect.objectContaining({ timeout: 20, signal: expect.anything() })
+    )
+  })
 
   test('uses immutable entity IDs across pages and maps deposit fields', async () => {
     const calls = []

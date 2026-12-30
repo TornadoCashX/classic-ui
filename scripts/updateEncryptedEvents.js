@@ -6,7 +6,7 @@ import networkConfig, { enabledChains } from '../networkConfig'
 import ABI from '../abis/TornadoProxy.abi.json'
 
 import { getPastEvents } from './helpers'
-import { readEventCache, writeEventCacheAtomically } from './helpers/eventCache'
+import { getLatestEventBlock, readEventCache, writeEventCacheAtomically } from './helpers/eventCache'
 
 const EVENTS_PATH = './static/events/'
 const OUTPUT_PATH = process.env.UPDATE_EVENTS_OUTPUT_DIR || EVENTS_PATH
@@ -29,11 +29,14 @@ async function saveEncryptedNote(netId) {
   })
 
   console.log('cachedEvents', cachedEvents.events.length)
+  // Encrypted notes are stored newest-first, so find the maximum block rather
+  // than assuming the last array entry is the latest one.
+  const latestCachedBlock = getLatestEventBlock(cachedEvents.events, constants.ENCRYPTED_NOTES_BLOCK)
   const encryptedEvents = await getPastEvents({
     netId,
     type: 'EncryptedNote',
     events: [],
-    fromBlock: cachedEvents.lastBlock + 1,
+    fromBlock: latestCachedBlock + 1,
     contractAttrs: [ABI, contractAddress]
   })
 

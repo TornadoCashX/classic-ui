@@ -101,9 +101,9 @@ export function createInjectedWalletRegistry({ win, legacyDelay = 200 } = {}) {
           records.set(LEGACY_INJECTED_UUID, {
             info: Object.freeze({
               uuid: LEGACY_INJECTED_UUID,
-              name: 'Browser Wallet',
+              name: win.ethereum.isMetaMask ? 'MetaMask' : 'Browser Wallet',
               icon: '',
-              rdns: LEGACY_INJECTED_RDNS
+              rdns: win.ethereum.isMetaMask ? 'io.metamask' : LEGACY_INJECTED_RDNS
             }),
             provider: win.ethereum
           })

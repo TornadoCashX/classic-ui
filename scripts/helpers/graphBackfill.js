@@ -38,23 +38,30 @@ export async function graphRequest({
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       let timer
+      const controller = typeof AbortController === 'function' ? new AbortController() : null
       const timeout = new Promise((resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(`Graph request timed out after ${timeoutMs}ms`)), timeoutMs)
+        timer = setTimeout(() => {
+          if (controller) controller.abort()
+          reject(new Error(`Graph request timed out after ${timeoutMs}ms`))
+        }, timeoutMs)
       })
       let response
+      let payload
       try {
-        response = await Promise.race([
-          fetchImpl(endpoint, {
+        const request = async () => {
+          const result = await fetchImpl(endpoint, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ query, variables })
-          }),
-          timeout
-        ])
+            body: JSON.stringify({ query, variables }),
+            timeout: timeoutMs,
+            signal: controller ? controller.signal : undefined
+          })
+          return { response: result, payload: await result.json().catch(() => null) }
+        }
+        ;({ response, payload } = await Promise.race([request(), timeout]))
       } finally {
         clearTimeout(timer)
       }
-      const payload = await response.json().catch(() => null)
       if (!response.ok) {
         throw new Error(`Graph HTTP ${response.status}: ${(payload && payload.message) || 'request failed'}`)
       }

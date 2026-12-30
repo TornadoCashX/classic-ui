@@ -2,7 +2,12 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import zlib from 'zlib'
-import { getRefreshStartBlock, readEventCache, writeEventCacheAtomically } from '@/scripts/helpers/eventCache'
+import {
+  getLatestEventBlock,
+  getRefreshStartBlock,
+  readEventCache,
+  writeEventCacheAtomically
+} from '@/scripts/helpers/eventCache'
 
 describe('canonical compressed event cache output', () => {
   let directory
@@ -23,6 +28,14 @@ describe('canonical compressed event cache output', () => {
       events: [],
       lastBlock: 50
     })
+    expect(() =>
+      readEventCache({
+        name: 'withdrawals_1_eth_0.1.json',
+        directory,
+        deployedBlock: 50,
+        allowMissing: false
+      })
+    ).toThrow('Missing cached event snapshot')
   })
 
   test('corrupt or non-array compressed caches abort instead of being treated as empty', () => {
@@ -52,6 +65,16 @@ describe('canonical compressed event cache output', () => {
     expect(getRefreshStartBlock({ isDeposit: true, cachedEvents: events, deployedBlock: 50 })).toBe(106)
     expect(getRefreshStartBlock({ isDeposit: true, cachedEvents: [], deployedBlock: 50 })).toBe(50)
     expect(getRefreshStartBlock({ isDeposit: false, cachedEvents: events, deployedBlock: 50 })).toBe(50)
+  })
+
+  test('newest-first encrypted-note caches resume from their maximum block, not their last array entry', () => {
+    const newestFirst = [
+      { blockNumber: 200, encryptedNote: '0xcc' },
+      { blockNumber: 100, encryptedNote: '0xaa' }
+    ]
+    expect(getLatestEventBlock(newestFirst, 50)).toBe(200)
+    expect(getLatestEventBlock([], 50)).toBe(50)
+    expect(getLatestEventBlock([{ blockNumber: 'invalid' }], 50)).toBe(50)
   })
 
   test('reads the newly published canonical gzip with tail metadata', () => {

@@ -13,7 +13,8 @@ function updateEncrypted(netId) {
   const cachedEvents = readEventCache({
     name,
     directory: EVENTS_PATH,
-    deployedBlock: (config.constants && config.constants.ENCRYPTED_NOTES_BLOCK) || config.deployedBlock
+    deployedBlock: (config.constants && config.constants.ENCRYPTED_NOTES_BLOCK) || config.deployedBlock,
+    allowMissing: false
   }).events
   const unique = uniqBy(cachedEvents, 'encryptedNote')
   if (unique.length !== cachedEvents.length) {
@@ -41,7 +42,8 @@ function updateCommon(netId) {
           const cachedEvents = readEventCache({
             name: filename,
             directory: EVENTS_PATH,
-            deployedBlock: networkConfig[`netId${netId}`].deployedBlock
+            deployedBlock: networkConfig[`netId${netId}`].deployedBlock,
+            allowMissing: false
           })
           testCommon(type, cachedEvents.events)
         } catch (err) {
@@ -81,4 +83,7 @@ async function main() {
   }
 }
 
-main()
+main().catch((err) => {
+  console.error(err.message)
+  process.exitCode = 1
+})
