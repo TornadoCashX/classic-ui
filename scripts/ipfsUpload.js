@@ -8,6 +8,7 @@ const FormData = require('form-data')
 const recursive = require('recursive-fs')
 
 const MAX_PINS = 5
+const ARCHIVE_ROOT = 'classic-ui'
 const baseUrl = 'https://api.pinata.cloud'
 const src = process.argv[2] || './dist'
 const jwt = process.env.PINATA_JWT
@@ -27,6 +28,13 @@ function hasCredentials() {
 function isRedundantPlainCache(relativePath) {
   const normalized = relativePath.replace(/\\/g, '/').replace(/^\/+/, '')
   return /^(events|trees)\/.+\.json$/.test(normalized)
+}
+
+// Pinata rejects a multipart upload containing several top-level files and
+// directories. Giving every entry one common root makes it a single directory
+// upload, which Pinata strips from the resulting site CID.
+function archivePath(relativePath) {
+  return `${ARCHIVE_ROOT}/${relativePath}`
 }
 
 async function removeOldPins() {
@@ -56,9 +64,10 @@ async function pinBuild() {
   uploadFiles.forEach((file) => {
     totalBytes += fs.statSync(file).size
     data.append('file', fs.createReadStream(file), {
-      filepath: relativePath(file)
+      filepath: archivePath(relativePath(file))
     })
   })
+  data.append('pinataOptions', JSON.stringify({ cidVersion: 1 }))
   console.log(
     `Uploading ${uploadFiles.length} files (${(totalBytes / 1048576).toFixed(
       1
@@ -107,4 +116,4 @@ if (require.main === module) {
   })
 }
 
-module.exports = { isRedundantPlainCache, hasCredentials, src, baseUrl }
+module.exports = { isRedundantPlainCache, archivePath, hasCredentials, src, baseUrl }
