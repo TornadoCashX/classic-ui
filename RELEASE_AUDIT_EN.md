@@ -1,16 +1,16 @@
-# Release Fixes: What Was Wrong and How It Was Fixed
+# Release Fix Notes
 
 [中文版本](RELEASE_AUDIT.md)
 
-This document explains in plain language what the `fix/relayer-fee-consistency` branch fixed, how each problem was addressed, and what was actually verified before release.
+This document records in plain language the release fixes on the `fix/relayer-fee-consistency` branch, the changes made for each area, and the verification actually completed before release.
 
 ## 1. Withdrawal Fee Cache Problems
 
 ### 1.1 A proof could use an old withdrawal fee
 
-**Original problem:** When generating the zero-knowledge proof, the code read the fee shown in the UI preview. After changing relayers, failing a quote, or receiving an old response late, that preview could describe something other than the final relayer and refund.
+**Issue observed:** When generating the zero-knowledge proof, the code read the fee shown in the UI preview. After changing relayers, failing a quote, or receiving an old response late, that preview could describe something other than the final relayer and refund.
 
-**How it was fixed:**
+**Resolution:**
 
 - Showing a quote and generating a proof are now separate steps.
 - A final quote first records the relayer address, fee, network fee, and refund. The proof uses only that final quote, never the preview value.
@@ -19,9 +19,9 @@ This document explains in plain language what the `fix/relayer-fee-consistency` 
 
 ### 1.2 Changing the relayer or editing the ETH refund still used old values
 
-**Original problem:** Changing relayers did not reliably invalidate the old quote. A user-entered ETH refund could also be compared as a floating-point number or overwritten by the default value.
+**Previous behavior:** Changing relayers did not reliably invalidate the old quote. A user-entered ETH refund could also be compared as a floating-point number or overwritten by the default value.
 
-**How it was fixed:**
+**Changes made:**
 
 - Saving or randomly selecting a relayer immediately invalidates the old quote and asks for a new one.
 - Changing relayers deletes cached proofs, and a relayer proof cannot start while discovery is running.
@@ -30,9 +30,9 @@ This document explains in plain language what the `fix/relayer-fee-consistency` 
 
 ### 1.3 A failed or late quote left stale fees on the page
 
-**Original problem:** A failed quote could leave the previous fee behind. A slower old response could overwrite a newer quote or a newer note page.
+**Background:** A failed quote could leave the previous fee behind. A slower old response could overwrite a newer quote or a newer note page.
 
-**How it was fixed:**
+**What changed:**
 
 - Quotes now have explicit states: generating, ready, failed, and invalidated.
 - Starting a quote, failing it, or invalidating it clears the old quote and preview fees.
@@ -43,9 +43,9 @@ This document explains in plain language what the `fix/relayer-fee-consistency` 
 
 ## 2. Ethereum ERC-20 Refund Mechanism
 
-**Original problem:** Mainnet ERC-20 withdrawals need native ETH to refund the user's gas. The proof contained a zero refund while the UI preview could show a non-zero refund.
+**Risk in the old flow:** Mainnet ERC-20 withdrawals need native ETH to refund the user's gas. The proof contained a zero refund while the UI preview could show a non-zero refund.
 
-**How it was fixed:**
+**Implementation:**
 
 - Native-coin withdrawals use zero refund.
 - Mainnet ERC-20 withdrawals use the default native-coin refund or the user's custom value.
@@ -54,13 +54,13 @@ This document explains in plain language what the `fix/relayer-fee-consistency` 
 
 ## 3. Relayer Discovery Through Multicall3
 
-**Original problem:**
+**What users experienced:**
 
 - Reading too many relayers at once with too high a gas limit caused some public RPCs to reject the whole batch.
 - Old logic could drop a failed batch, or cache an incomplete list as complete because one entry or one empty ENS resolver failed.
 - When the whole node was rate-limiting or down, continuing to split batches only multiplied requests.
 
-**How it was fixed:**
+**How it now works:**
 
 - Initial batches are now 20 entries instead of 100, with a 10 million gas limit instead of 30 million.
 - Batches split only for clear size or capacity errors, for example 20 → 10 → 5.
@@ -71,9 +71,9 @@ This document explains in plain language what the `fix/relayer-fee-consistency` 
 
 ## 4. Relayer Version Admission
 
-**Original problem:** Mainnet allowed old relayers with incompatible fee policies. Sidechains rejected every prerelease, which also blocked the official Docker image `5.0.0-beta.12`.
+**Issue observed:** Mainnet allowed old relayers with incompatible fee policies. Sidechains rejected every prerelease, which also blocked the official Docker image `5.0.0-beta.12`.
 
-**How it was fixed:**
+**Resolution:**
 
 - Version rules now live in one shared utility.
 - Mainnet accepts stable `4.x` versions from `4.1.8` onward. It explicitly rejects `4.1.6`, `4.1.7`, older versions, and prereleases.
@@ -84,9 +84,9 @@ Section 14 explains why `4.1.6` and `4.1.7` are excluded.
 
 ## 5. Sidechains No Longer Require the Registered Address as `rewardAccount`
 
-**Original problem:** `rewardAccount` was checked only on mainnet, using a case-sensitive comparison. The rule was spread across network-specific conditions and was unclear.
+**Previous behavior:** `rewardAccount` was checked only on mainnet, using a case-sensitive comparison. The rule was spread across network-specific conditions and was unclear.
 
-**How it was fixed:**
+**Changes made:**
 
 - On mainnet, a relayer with a registered address must advertise that registered address as `rewardAccount`. The comparison ignores letter case.
 - Custom mainnet relayers have no registered address and remain exempt from that rule.
@@ -95,9 +95,9 @@ Section 14 explains why `4.1.6` and `4.1.7` are excluded.
 
 ## 6. Injected Browser Wallets Now Use EIP-6963 Discovery
 
-**Original problem:** Every injected wallet had to fight over the same `window.ethereum`. When several extensions were installed, only the one holding that global could be reached. Wallet identity also relied on flags such as `isMetaMask`. WalletConnect v1 was obsolete, while v2 would add a project ID and another relay dependency.
+**Background:** Every injected wallet had to fight over the same `window.ethereum`. When several extensions were installed, only the one holding that global could be reached. Wallet identity also relied on flags such as `isMetaMask`. WalletConnect v1 was obsolete, while v2 would add a project ID and another relay dependency.
 
-**How it was fixed:**
+**What changed:**
 
 - Wallets are discovered through the EIP-6963 standard: listen for wallet announcements and actively request the provider list.
 - Each wallet is identified by UUID, name, icon, RDNS, and provider. Provider objects stay outside Vuex; only the necessary metadata and current selection are stored.
@@ -111,13 +111,13 @@ Section 14 explains why `4.1.6` and `4.1.7` are excluded.
 
 ## 7. Duplicate or Stale Wallet Initialization and Event Listeners
 
-**Original problem:**
+**Risk in the old flow:**
 
 - Initialization could start a second time before the first run marked the session ready, registering account and chain listeners twice.
 - The underlying Web3 provider kept its own reload listeners after logout or a wallet change, so events from an old wallet could still reload the page.
 - On cold load with an unsupported network, the code compared the wrong values, thought the network was fine, and started initialization again. It could delete the saved wallet choice.
 
-**How it was fixed:**
+**Implementation:**
 
 - The session is marked initialized before network changes are processed.
 - A managed provider layer records both the app's listeners and the internal listeners added by the underlying library. Logout and wallet switches remove all of them from the old provider.
@@ -128,19 +128,23 @@ Section 14 explains why `4.1.6` and `4.1.7` are excluded.
 
 ## 8. Removed the Discontinued Mainnet Gas API
 
-**Original problem:** When the mainnet EIP-1559 estimate failed, the old gas oracle called `https://etherchain.org/api/gasnow`. That service is discontinued. The call caused cross-origin errors, sent user requests to a third party, and delayed the next fallback.
+**What users experienced:** When the mainnet EIP-1559 estimate failed, the old gas oracle called `https://etherchain.org/api/gasnow`. That service is discontinued. The call caused cross-origin errors, sent user requests to a third party, and delayed the next fallback.
 
-**How it was fixed:**
+**How it now works:**
 
 - Etherchain was removed from the offline fallback list.
 - The mainnet minimum priority tip floor of `0.05 gwei` remains.
 - EIP-1559 is still tried first. On failure, fallback goes to on-chain Chainlink and then the configured RPC gas price without contacting Etherchain.
 
+### 8.1 Why the Current 5 gwei Default Is Kept
+
+The BSC default gas settings continue to use `5 gwei`. This value was decided after sampling actual gas conditions and selecting a value from those observations: sampling shows the network's real fee level, and the chosen value needs to cover normal inclusion without unnecessarily raising withdrawal costs. This release therefore keeps the current `5 gwei`; it is not an unchecked legacy default.
+
 ## 9. False New-Version Notice and Upgrade Notice for Existing Users
 
-**Original problem:** The “new version” notice appeared whenever the notification flag was empty, so even the first visit in a clean browser reported an update.
+**Issue observed:** The “new version” notice appeared whenever the notification flag was empty, so even the first visit in a clean browser reported an update.
 
-**How it was fixed:**
+**Resolution:**
 
 - The deployed application version is recorded in `seenAppVersion`.
 - A completely new browser only establishes a baseline and shows no notice. Reopening the same deployed version also shows no notice.
@@ -152,11 +156,11 @@ Section 14 explains why `4.1.6` and `4.1.7` are excluded.
 
 ### 10.1 The old refresh tool could silently leave incomplete data
 
-**Original problem:** Static event caches are point-in-time snapshots. The old tool asked only the first RPC for fixed 10,000-block `eth_getLogs` ranges. Public RPCs often rejected those ranges or responses as too large. A helper swallowed the error, and the main flow still merged and wrote the cache. That could leave missing withdrawals, broken leaf-index continuity, stale data, or a Merkle tree that did not match the chain.
+**Previous behavior:** Static event caches are point-in-time snapshots. The old tool asked only the first RPC for fixed 10,000-block `eth_getLogs` ranges. Public RPCs often rejected those ranges or responses as too large. A helper swallowed the error, and the main flow still merged and wrote the cache. That could leave missing withdrawals, broken leaf-index continuity, stale data, or a Merkle tree that did not match the chain.
 
 ### 10.2 Graph supplies history, RPC supplies the newest blocks
 
-**How it was fixed:**
+**Changes made:**
 
 - The Graph is queried with ordered immutable entity IDs to backfill Deposit and Withdrawal history from the deployment block.
 - The latest 10 blocks are left to RPC by default, so the process does not rely only on Graph's indexing edge.
@@ -181,12 +185,12 @@ Section 14 explains why `4.1.6` and `4.1.7` are excluded.
 
 ### 10.4 Encrypted notes use Graph plus RPC, and resume from the correct block
 
-**Original problems:**
+**Problems in the earlier flow:**
 
 - Scanning with RPC alone was slow, and failures could be skipped before writing an incomplete file.
 - Encrypted notes are stored newest-first, but the old code treated the last array entry as the latest block. Every run therefore rescanned from a very old block.
 
-**How it was fixed:**
+**What changed:**
 
 - The Graph `encryptedNotes` index supplies history in pages, and strict RPC fills the latest tail.
 - The resume point is now the maximum block number in the cache, not the last array position.
@@ -194,7 +198,7 @@ Section 14 explains why `4.1.6` and `4.1.7` are excluded.
 
 ### 10.5 Files are replaced only after validation
 
-**How it was fixed:**
+**Implementation:**
 
 - Write temporary JSON and gzip files, inflate the gzip to check it, then rename into place with the canonical gzip last.
 - Readers see either the complete old snapshot or the complete new snapshot, never a half-written gzip.
@@ -203,9 +207,9 @@ Section 14 explains why `4.1.6` and `4.1.7` are excluded.
 
 ### 10.6 Tree and release validation now really fail on errors
 
-**Original problems:** The Tree script only printed errors and still exited successfully. The old zip validator could overwrite event gzip files from stale plain JSON and treated missing files as empty caches.
+**Problems in the earlier flow:** The Tree script only printed errors and still exited successfully. The old zip validator could overwrite event gzip files from stale plain JSON and treated missing files as empty caches.
 
-**How it was fixed:**
+**How it now works:**
 
 - `updateTree` throws on leafIndex or compression errors and exits non-zero. Empty native pools are skipped instead of making BloomFilter fail on zero events.
 - `update:zip` validates canonical gzip only and never overwrites it from old plain JSON.
@@ -215,9 +219,9 @@ Section 14 explains why `4.1.6` and `4.1.7` are excluded.
 
 ## 11. Mainnet RPC Selection at Startup
 
-**Original problem:** The old check accepted an RPC as soon as `eth_chainId` responded. The node might be out of sync, unable to call contracts, or unable to provide EIP-1559 data. Silently replacing a user-selected custom RPC would also change the user's node and privacy choice without permission.
+**What users experienced:** The old check accepted an RPC as soon as `eth_chainId` responded. The node might be out of sync, unable to call contracts, or unable to provide EIP-1559 data. Silently replacing a user-selected custom RPC would also change the user's node and privacy choice without permission.
 
-**How it was fixed (startup only):**
+**Resolution (startup only):**
 
 - Each request has a 2.5-second deadline. Checks cover chain ID, latest block number and timestamp, latest base fee, one read-only contract call, EIP-1559 fee history, priority-fee suggestion, and gas price.
 - A wrong chain, old block, future block, failed contract call, or invalid fee data makes a node unusable.
@@ -242,9 +246,9 @@ Later releases should either deploy a controlled primary RPC/same-origin proxy a
 
 ## 12. Useless Retry When a Wallet Does Not Support EIP-1559
 
-**Original problem:** When a wallet error mentioned `EIP-1559`, the code called the send function again with `eipDisable: true`, but the function never used that parameter. The retry sent the same fee fields again and could recurse repeatedly.
+**Issue observed:** When a wallet error mentioned `EIP-1559`, the code called the send function again with `eipDisable: true`, but the function never used that parameter. The retry sent the same fee fields again and could recurse repeatedly.
 
-**How it was fixed:**
+**Changes made:**
 
 - Wallet fee parameters are built by a separate function.
 - Normal mainnet EIP-1559 quoting still calculates `2 × baseFee + tip` to leave room for base-fee growth, without changing the original state object.
