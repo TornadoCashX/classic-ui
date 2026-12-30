@@ -136,9 +136,9 @@ Section 14 explains why `4.1.6` and `4.1.7` are excluded.
 - The mainnet minimum priority tip floor of `0.05 gwei` remains.
 - EIP-1559 is still tried first. On failure, fallback goes to on-chain Chainlink and then the configured RPC gas price without contacting Etherchain.
 
-### 8.1 Why the Current 5 gwei Default Is Kept
+### 8.1 Why ETH Continues to Use the Current 5 gwei
 
-The BSC default gas settings continue to use `5 gwei`. This value was decided after sampling actual gas conditions and selecting a value from those observations: sampling shows the network's real fee level, and the chosen value needs to cover normal inclusion without unnecessarily raising withdrawal costs. This release therefore keeps the current `5 gwei`; it is not an unchecked legacy default.
+Ethereum mainnet (ETH) continues to use the current `5 gwei` gas value. This value was decided after sampling actual gas conditions and selecting a value from those observations: sampling shows the network's real fee level, and the chosen value needs to cover normal inclusion without unnecessarily raising withdrawal costs. This release therefore keeps the current `5 gwei` on ETH; it is not an unchecked legacy default.
 
 ## 9. False New-Version Notice and Upgrade Notice for Existing Users
 
