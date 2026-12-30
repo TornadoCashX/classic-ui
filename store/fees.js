@@ -3,6 +3,7 @@ import { toWei, fromWei, toBN } from 'web3-utils'
 import { TornadoFeeOracleV4, TornadoFeeOracleV5 } from '@tornado/tornado-oracles'
 import { defaultWithdrawalGasLimit } from '@tornado/tornado-oracles/lib/config'
 import { configureMainnetGasOracle } from '@/utils/gasOracle'
+import { sameWithdrawalIdentity } from '@/utils/withdrawalBinding'
 
 // Glamsterdam (EIP-8037): Mainnet gas of a withdrawal to a never-used address (same table as the relayer)
 const mainnetGas = { eth: 800000, dai: 950000, usdc: 950000, usdt: 950000, wbtc: 1100000, cdai: 1450000 }
@@ -103,16 +104,20 @@ export const actions = {
   },
   // Builds a fresh, immutable quote for proof generation. This action never
   // reads or writes the cached preview fee in state.withdrawalFeeViaRelayer.
-  async buildWithdrawalQuote({ getters, rootGetters, rootState }, { tx } = {}) {
+  async buildWithdrawalQuote({ getters, rootGetters, rootState }, { tx, expected } = {}) {
     const feePercent = rootState.relayer.selectedRelayer.tornadoServiceFee
     const relayerAddress = rootState.relayer.selectedRelayer.address
+    const relayerUrl = rootState.relayer.selectedRelayer.url
+    const netId = Number(rootGetters['metamask/netId'])
     const { currency, amount } = rootState.application.selectedStatistic
     const nativeCurrency = rootGetters['metamask/nativeCurrency']
     const { decimals } = rootGetters['metamask/networkConfig'].tokens[currency]
+    if (expected && !sameWithdrawalIdentity({ currency, amount, netId }, expected)) {
+      throw new Error('Selected withdrawal changed. Please reload the note and request a new quote.')
+    }
     const isCustomRefund = Boolean(rootState.application.isEthToReceiveCustom)
     const selectedRefund = toBN(rootState.application.ethToReceive || 0)
-    if (Number(rootGetters['metamask/netId']) === 1)
-      defaultWithdrawalGasLimit[1] = mainnetGas[currency.toLowerCase()]
+    if (netId === 1) defaultWithdrawalGasLimit[1] = mainnetGas[currency.toLowerCase()]
 
     const withdrawalGas = await getters.oracle.getGas(tx, 'user_withdrawal')
     let refund = toBN(0)
@@ -135,6 +140,8 @@ export const actions = {
 
     return Object.freeze({
       relayerAddress,
+      relayerUrl,
+      netId,
       currency,
       amount,
       refund: refund.toString(10),

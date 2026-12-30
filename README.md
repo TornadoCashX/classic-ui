@@ -64,12 +64,20 @@ For detailed explanation on how things work, checkout [Nuxt.js docs](https://nux
 
 #### NOTE!
 
-After updating cached files do not forget to use `yarn update:zip`.
+`yarn update:events` now publishes both uncompressed JSON and the canonical
+`.json.gz` atomically; runtime and tree scripts can consume the refreshed cache
+immediately without running `yarn update:zip` first. `yarn update:zip` no longer
+recompresses event files from stale plain JSON; it validates those gzip files
+and handles the remaining legacy compressed artifacts.
 
 `yarn update:events` backfills historical events from The Graph, fetches the recent
 head with an RPC `eth_getLogs` request, and validates the merged result before
-atomically replacing a cache file. Deposit caches must match on-chain `nextIndex`
-and the rebuilt Merkle root must match `getLastRoot` at the snapshot block.
+atomically publishing its JSON and gzip artifacts. Deposit caches must match
+on-chain `nextIndex` and the rebuilt Merkle root must match `getLastRoot` at the
+snapshot block. Missing caches start at the network deployment block. Withdrawal
+caches are rebuilt from the full Graph history on every refresh so holes left by
+old RPC updaters are filled, then merged with previously validated entries for
+indexer-lag tolerance and checked for unique, well-formed records.
 
 Optional environment variables for a refresh:
 
@@ -83,14 +91,15 @@ GRAPH_API_KEY=your_graph_gateway_key
 # Number of recent blocks fetched through RPC instead of Graph (default: 10)
 UPDATE_RPC_TAIL_BLOCKS=10
 
-# Write validated uncompressed JSON to another directory for a dry run
+# Write validated JSON and gzip artifacts to another directory for a dry run
 UPDATE_EVENTS_OUTPUT_DIR=/tmp/classic-ui-events-refresh/
 ```
 
 A Graph error, RPC range failure that cannot be reduced further, missing event
 index, count mismatch or root mismatch aborts the process without replacing the
-existing cache. `update:encrypted`, `update:tree`, `update:zip` and the static
-build remain separate subsequent steps.
+existing cache. RPC retry limits apply to the whole failed range; only confirmed
+range/size errors are recursively split. `update:encrypted`, `update:tree`,
+`update:zip` and the static build remain separate subsequent steps.
 
 ### Example for Ethereum Mainnet:
 

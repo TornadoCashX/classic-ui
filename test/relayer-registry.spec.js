@@ -150,6 +150,26 @@ describe('RelayerRegister.getValidRelayers', () => {
     expect(aggregate3Call.mock.calls.length).toBeGreaterThan(callsBeforeRetry)
   })
 
+  test.each([
+    ['first', 0],
+    ['middle', 5]
+  ])('a poison relayer at the %s position never hides healthy siblings', async (_position, poisonIndex) => {
+    const relayers = makeRelayers(25)
+    const poisonAddress = relayers[poisonIndex].relayerAddress
+    aggregate3Call.mockImplementation((calls) => {
+      const touchesPoison = calls.some((call) => ownerByCallData.get(call.callData) === poisonAddress)
+      if (touchesPoison) return Promise.reject(new Error('one entry makes this aggregate estimate revert'))
+      return Promise.resolve(calls.map(() => ({ success: true, returnData: '0xok' })))
+    })
+    const service = makeService(relayers)
+
+    const result = await service.getValidRelayers(relayers, 'mainnet-tornado')
+
+    expect(result).toHaveLength(24)
+    expect(result.map((item) => item.ensName)).not.toContain(`relayer${poisonIndex}.eth`)
+    expect(result.map((item) => item.ensName)).toContain('relayer24.eth')
+  })
+
   test('cache identity is the relayer list, not merely its length', async () => {
     const firstList = makeRelayers(3, 'alpha')
     const secondList = makeRelayers(3, 'beta')

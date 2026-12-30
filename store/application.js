@@ -23,30 +23,23 @@ import {
 } from '@/utils'
 
 import { buildGroth16, download, getTornadoKeys } from './snark'
+import { bindWithdrawalQuote } from '@/utils/withdrawalBinding'
 
 let groth16
 
 const websnarkUtils = require('@tornado/websnark/src/utils')
 const { toWei, numberToHex, toBN, isAddress } = require('web3-utils')
 
-function parseWithdrawalQuote(quote) {
-  if (
-    !quote ||
-    typeof quote.relayerAddress !== 'string' ||
-    typeof quote.fee === 'undefined' ||
-    typeof quote.refund === 'undefined'
-  ) {
-    throw new Error('Missing final withdrawal quote')
-  }
-
-  const relayer = BigInt(quote.relayerAddress)
-  const fee = BigInt(quote.fee.toString())
-  const refund = BigInt(quote.refund.toString())
+function parseWithdrawalQuote(quote, bindingContext) {
+  const binding = bindWithdrawalQuote(quote, bindingContext)
+  const relayer = BigInt(binding.relayerAddress)
+  const fee = BigInt(binding.fee)
+  const refund = BigInt(binding.refund)
   if (fee < BigInt(0) || refund < BigInt(0)) {
     throw new Error('Invalid final withdrawal quote')
   }
 
-  return { relayer, fee, refund }
+  return { relayer, fee, refund, binding }
 }
 
 const getStatisticStore = (acc, { tokens }) => {
@@ -92,11 +85,14 @@ const mutations = {
     state.commitment = commitment
     state.prefix = prefix
   },
-  SAVE_PROOF(state, { proof, args, note }) {
-    this._vm.$set(state.notes, note, { proof, args })
+  SAVE_PROOF(state, { proof, args, note, binding }) {
+    this._vm.$set(state.notes, note, { proof, args, binding })
   },
   REMOVE_PROOF(state, { note }) {
     this._vm.$delete(state.notes, note)
+  },
+  INVALIDATE_RELAYER_PROOFS(state) {
+    Object.keys(state.notes).forEach((note) => this._vm.$delete(state.notes, note))
   },
   SAVE_LAST_INDEX(state, { nextDepositIndex, anonymitySet, currency, amount }) {
     const currentState = state.statistic[currency][amount]
@@ -741,18 +737,26 @@ const actions = {
     if (withdrawType !== 'relayer') return calculateSnarkProof()
 
     const netId = Number(note.netId)
+    const relayerForProof = rootState.relayer.selectedRelayer
+    const bindingContext = { note, relayer: relayerForProof }
 
     if (netId === 1) {
       // Mainnet V4 withdrawals don't need a dummy proof to estimate gas, but
       // the final proof must be generated from a fresh quote, never the Vuex
       // preview cache.
       const quote =
-        providedQuote || (await dispatch('fees/requestWithdrawalQuote', { tx: {} }, { root: true }))
-      const parsedQuote = parseWithdrawalQuote(quote)
+        providedQuote ||
+        (await dispatch(
+          'fees/requestWithdrawalQuote',
+          { tx: {}, expected: { netId, currency: note.currency, amount: note.amount } },
+          { root: true }
+        ))
+      const parsedQuote = parseWithdrawalQuote(quote, bindingContext)
       relayer = parsedQuote.relayer
       fee = parsedQuote.fee
       refund = parsedQuote.refund
-      return calculateSnarkProof()
+      const result = await calculateSnarkProof()
+      return { ...result, binding: parsedQuote.binding }
     }
 
     // Sidechains use a temporary proof only to encode the calldata needed by
@@ -768,14 +772,19 @@ const actions = {
       amount: note.amount,
       currency: note.currency
     })
-    const quote = await dispatch('fees/requestWithdrawalQuote', { tx: withdrawalTx }, { root: true })
-    const parsedQuote = parseWithdrawalQuote(quote)
+    const quote = await dispatch(
+      'fees/requestWithdrawalQuote',
+      { tx: withdrawalTx, expected: { netId, currency: note.currency, amount: note.amount } },
+      { root: true }
+    )
+    const parsedQuote = parseWithdrawalQuote(quote, bindingContext)
     relayer = parsedQuote.relayer
     fee = parsedQuote.fee
     refund = parsedQuote.refund
 
     // Generate the final proof with the freshly returned fee and refund.
-    return calculateSnarkProof()
+    const result = await calculateSnarkProof()
+    return { ...result, binding: parsedQuote.binding }
   },
   async prepareWithdraw({ dispatch, commit }, { note, recipient, quote }) {
     commit('REMOVE_PROOF', { note })
@@ -790,7 +799,7 @@ const actions = {
         throw new Error(this.app.i18n.t('noteHasBeenSpent'))
       }
 
-      const { proof, args } = await dispatch('createSnarkProof', {
+      const { proof, args, binding } = await dispatch('createSnarkProof', {
         root,
         tree,
         recipient,
@@ -798,7 +807,7 @@ const actions = {
         leafIndex: tree.indexOf(parsedNote.commitmentHex),
         quote
       })
-      commit('SAVE_PROOF', { proof, args, note })
+      commit('SAVE_PROOF', { proof, args, note, binding })
     } catch (e) {
       console.error('prepareWithdraw', e)
       throw new Error(e.message)
@@ -969,10 +978,24 @@ const actions = {
     commit('SAVE_DEFAULT_ETH_TO_RECEIVE', { ethToReceive })
     if (!state.isEthToReceiveCustom) commit('SAVE_ETH_TO_RECEIVE', { ethToReceive })
   },
-  setNativeCurrency({ commit }, { netId }) {
-    const currency = networkConfig[`netId${netId}`].nativeCurrency
-    const amounts = Object.keys(networkConfig[`netId${netId}`].tokens[currency].instanceAddress)
-    const amount = Math.min(...amounts)
+  setNativeCurrency({ commit, state }, { netId }) {
+    const config = networkConfig[`netId${netId}`]
+    let currency = config.nativeCurrency
+    let amount = Math.min(...Object.keys(config.tokens[currency].instanceAddress))
+
+    // Network switches must not leave a retained withdrawal note paired with
+    // the native token's default instance. Restore the note's own selection
+    // when it belongs to the network being entered.
+    const [, noteCurrency, noteAmount, noteNetId] = String(state.withdrawNote || '').split('-')
+    const noteToken = noteCurrency && config.tokens[noteCurrency]
+    if (
+      Number(noteNetId) === Number(netId) &&
+      noteToken &&
+      Object.prototype.hasOwnProperty.call(noteToken.instanceAddress, noteAmount)
+    ) {
+      currency = noteCurrency
+      amount = Number(noteAmount)
+    }
 
     commit('SET_SELECTED_INSTANCE', { currency, amount })
     commit('SET_SELECTED_STATISTIC', { currency, amount })

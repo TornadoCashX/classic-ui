@@ -14,8 +14,8 @@ function updateEncrypted(netId) {
   } catch {}
 }
 
-async function updateCommon(netId) {
-  const { nativeCurrency, tokens } = networkConfig[`netId${netId}`]
+function updateCommon(netId) {
+  const { tokens } = networkConfig[`netId${netId}`]
 
   for (const type of EVENTS) {
     for (const [tokenName, tokenInfo] of Object.entries(tokens)) {
@@ -25,14 +25,13 @@ async function updateCommon(netId) {
 
         const filename = `${type.toLowerCase()}s_${netId}_${tokenName}_${instance}.json`
 
-        const isSaved = save(`${EVENTS_PATH}${filename}`)
-
-        if (isSaved) {
-          try {
-            testCommon(netId, type, filename)
-          } catch (err) {
-            console.error(err.message)
-          }
+        // Event caches are published atomically as .json.gz by updateEvents.
+        // Never overwrite that canonical artifact from a possibly stale plain
+        // .json file; only validate what the runtime will actually read.
+        try {
+          testCommon(netId, type, filename)
+        } catch (err) {
+          console.error(err.message)
         }
       }
     }

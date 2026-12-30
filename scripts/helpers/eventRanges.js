@@ -31,7 +31,7 @@ export function fetchEventsAdaptive({
       return events || []
     } catch (err) {
       const message = (err && err.message) || String(err)
-      const split = from < to && (isRangeLimitError(message) || attempt >= maxRetries)
+      const split = from < to && isRangeLimitError(message)
 
       if (split) {
         const middle = Math.floor((from + to) / 2)

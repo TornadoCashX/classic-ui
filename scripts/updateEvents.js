@@ -1,7 +1,5 @@
 import 'dotenv/config'
 
-import fs from 'fs'
-import zlib from 'zlib'
 import Web3 from 'web3'
 import { MerkleTree } from '@tornado/fixed-merkle-tree'
 import { buildMimcSponge } from 'circomlibjs'
@@ -10,6 +8,7 @@ import networkConfig, { enabledChains } from '../networkConfig'
 import ABI from '../abis/Instance.abi.json'
 import { fetchEventsAdaptive } from './helpers/eventRanges'
 import { fetchGraphBackfill, getGraphBlock, getGraphEndpoint } from './helpers/graphBackfill'
+import { getRefreshStartBlock, readEventCache, writeEventCacheAtomically } from './helpers/eventCache'
 
 const EVENTS_PATH = './static/events/'
 const OUTPUT_PATH = process.env.UPDATE_EVENTS_OUTPUT_DIR || EVENTS_PATH
@@ -198,13 +197,6 @@ async function validateWithdrawalsOnChain({ web3, address, events, blockNumber }
   }
 }
 
-function writeAtomically(filePath, events) {
-  fs.mkdirSync(OUTPUT_PATH, { recursive: true })
-  const tmpPath = `${filePath}.tmp-${process.pid}`
-  fs.writeFileSync(tmpPath, JSON.stringify(events, null, 2) + '\n')
-  fs.renameSync(tmpPath, filePath)
-}
-
 async function main(netId, chosenToken, chosenEvent) {
   const { tokens, rpcUrls, deployedBlock } = networkConfig[`netId${netId}`]
   const rpcUrl = process.env.UPDATE_RPC_URL || process.env.CUSTOM_RPC_URL || Object.values(rpcUrls)[0].url
@@ -232,11 +224,17 @@ async function main(netId, chosenToken, chosenEvent) {
       const instanceData = Object.entries(tokens[tokenSymbol].instanceAddress)
       for (const [denom, address] of instanceData) {
         const name = `${eventName.toLowerCase()}s_${netId}_${tokenSymbol}_${denom}.json`
-        const cachedEvents = JSON.parse(zlib.inflateSync(fs.readFileSync(`${EVENTS_PATH}${name}.gz`)))
-        const startBlock = cachedEvents.length
-          ? cachedEvents[cachedEvents.length - 1].blockNumber + 1
-          : deployedBlock
-        console.log(`\n${name}: cached=${cachedEvents.length}, sync from ${startBlock}`)
+        const cachedEvents = readEventCache({ name, directory: EVENTS_PATH, deployedBlock }).events
+        // Withdrawal history is always rebuilt from the Graph's first indexed
+        // block so holes left by older RPC-based updaters are filled in. The
+        // previous validated cache is still unioned below to retain an event
+        // momentarily lagging behind the indexer.
+        const startBlock = getRefreshStartBlock({ isDeposit, cachedEvents, deployedBlock })
+        console.log(
+          `\n${name}: cached=${cachedEvents.length}, ${
+            isDeposit ? 'incremental sync' : 'full history rebuild'
+          } from ${startBlock}`
+        )
 
         let graphEvents = []
         if (startBlock <= graphCoverageTo) {
@@ -289,8 +287,11 @@ async function main(netId, chosenToken, chosenEvent) {
         }
 
         const destination = `${OUTPUT_PATH}${name}`
-        await writeAtomically(destination, merged)
-        console.log(`Wrote ${destination}: +${merged.length - cachedEvents.length} events`)
+        const written = writeEventCacheAtomically({ filePath: destination, events: merged })
+        console.log(
+          `Published ${destination} and ${destination}.gz: ${merged.length} events (+${merged.length -
+            cachedEvents.length}), ${written.compressedBytes} gzip bytes`
+        )
       }
     }
   }

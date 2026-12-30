@@ -68,6 +68,26 @@ describe('adaptive RPC head', () => {
     expect(result.map((event) => event.blockNumber)).toEqual([10, 11, 12])
   })
 
+  test('persistent rate limits fail after bounded retries without recursively splitting traffic', async () => {
+    const contract = {
+      getPastEvents: jest.fn(async () => {
+        throw new Error('rate limit exceeded')
+      })
+    }
+    await expect(
+      fetchEventsAdaptive({
+        contract,
+        type: 'Withdrawal',
+        fromBlock: 1,
+        toBlock: 10000,
+        delayMs: 0,
+        backoffMs: 0,
+        maxRetries: 2
+      })
+    ).rejects.toThrow('Failed to fetch Withdrawal events for blocks 1-10000')
+    expect(contract.getPastEvents).toHaveBeenCalledTimes(3)
+  })
+
   test('rejects instead of returning partial data when one block keeps failing', async () => {
     const contract = {
       getPastEvents: jest.fn(async (_type, { fromBlock, toBlock }) => {

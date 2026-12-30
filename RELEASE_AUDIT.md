@@ -11,6 +11,8 @@ This document lists the problems fixed on branch `fix/relayer-fee-consistency` a
 - `buildWithdrawalQuote` in `store/fees.js` builds a frozen quote with `relayerAddress`, `fee`, `networkFee`, `refund`, and `defaultRefund`.
 - `requestWithdrawalQuote` is the single entry point used before proof generation.
 - `createSnarkProof` no longer reads the preview fee. It uses only the final returned quote for the proof relayer, fee, and refund fields.
+- Each quote is bound to its exact note identity (`netId`, currency, amount) and relayer endpoint (address and URL). A supplied or in-flight quote for another note or a changed relayer is rejected before witness generation.
+- Generated proofs persist this binding alongside `relayer/fee/refund` arguments. Relayer submission revalidates the proof arguments against the binding and current relayer before any HTTP request.
 - The preview fee remains UI state only.
 
 ## 2. Switching relayers or editing the ETH purchase could use old values
@@ -20,6 +22,7 @@ This document lists the problems fixed on branch `fix/relayer-fee-consistency` a
 **Fix:**
 
 - Saving a relayer in `RelayerTab` and selecting one in `pickRandomRelayer` now invalidate the old quote and request a fresh one.
+- Both relayer-selection paths also delete every cached proof, and Withdraw disables starting a relayer proof while relayer discovery is running. A proof that finishes for an older relayer is refused at submission instead of being sent to the replacement endpoint.
 - Custom ETH purchase mode is tracked explicitly with `isEthToReceiveCustom`.
 - `buildWithdrawalQuote` computes the default refund locally without mutating application state.
 - Only a successful quote from the current request may update the effective ETH purchase preference. A custom value is preserved.
@@ -33,6 +36,8 @@ This document lists the problems fixed on branch `fix/relayer-fee-consistency` a
 - Starting, failing, or invalidating a quote clears the previous quote and preview fees.
 - Only the current generation may commit a success or failure.
 - `Withdraw.vue` disables withdrawal while quoting, displays quote errors, and hides stale totals.
+- The note watcher carries a monotonic generation. A slower older `loadDepositEvent` result cannot overwrite the statistic or start a quote for the newer note; it also cannot clear the newer handler's loading state.
+- Network changes restore the retained note's own currency/amount when that note belongs to the target network. Proof-bound quote requests additionally reject any selection that differs from the parsed note.
 - Each withdrawal regenerates its proof instead of reusing an old one.
 
 ## 4. Mainnet ERC-20 proofs used a zero refund
@@ -58,7 +63,7 @@ This document lists the problems fixed on branch `fix/relayer-fee-consistency` a
 - recursive splitting of failed batches, for example 20 to 10 to 5;
 - per-call failure isolation through `allowFailure`;
 - no caching of partial results;
-- early termination when RPC is unavailable;
+- both halves and all subsequent chunks are always probed after a rejection, so an unavailable entry at the first or a middle position cannot skip healthy siblings;
 - cache keys based on the actual relayer identity list rather than list length;
 - in-flight request deduplication and defensive copies of cached results.
 
@@ -156,16 +161,19 @@ The wallet buttons were also simplified so only the real EIP-6963 icon is render
   - Rate-limit and transient errors retry the same range with exponential backoff.
   - A single block that still cannot be fetched is fatal; the updater no longer skips a failed chunk.
 - Reworked `scripts/updateEvents.js`.
+  - Deposits merge from the cached tail. Withdrawals always rebuild from the full Graph history beginning at the deployment block, filling historical holes left by old RPC updaters, and retain previously validated cached entries for indexer-lag tolerance.
+  - A missing gzip cache initializes empty at the deployment block; a corrupt existing gzip aborts instead of being treated as empty.
   - Merges the existing snapshot, Graph historical events, and RPC-tail events.
   - Deduplicates deposits by `leafIndex` and withdrawals by `nullifierHash`; conflicting duplicates abort the update.
   - Deposit validation requires `leafIndex` to be continuous from zero, valid commitments and transaction hashes, and monotonic block numbers.
   - Withdrawal validation requires unique nullifiers, valid recipients and transaction hashes, and monotonic block numbers.
   - On-chain deposit validation calls `nextIndex()` and `getLastRoot()` at the fixed target snapshot block. The merged event count must equal `nextIndex`, and the locally rebuilt MiMC Merkle root must equal the contract's last root.
   - On-chain withdrawal validation checks a deterministic sample of merged nullifiers with `isSpent(bytes32)` in addition to the complete uniqueness/structure checks.
-  - Output is written to a temporary file and renamed atomically only after all validations pass. Any Graph, RPC, continuity, count, or root failure exits non-zero and leaves the existing cache untouched.
+  - Output is published only after all validations pass: both plain JSON and the canonical `.json.gz` are written to temporary files, the gzip is inflated and checked, then renamed into place with the canonical gzip last. Runtime and tree readers therefore see the old complete snapshot or the new complete snapshot. Any Graph, RPC, continuity, count, or root failure exits non-zero and leaves the existing canonical cache untouched.
+  - RPC retries are bounded per failed range; only confirmed range/size errors are split, preventing persistent rate limits from recursively multiplying requests.
   - `UPDATE_RPC_URL` selects a dedicated or archival RPC for the refresh without editing `networkConfig.js`. `UPDATE_EVENTS_OUTPUT_DIR` allows a local dry run without replacing tracked caches. `scripts/helpers/download.js` also respects the RPC override for the separate encrypted-note updater.
 
-The refresh remains a separate pre-build step. After a successful event refresh, the existing sequence still applies: refresh encrypted notes when needed, rebuild trees with `yarn update:tree`, recompress with `yarn update:zip`, generate the static build, validate it, and publish a new CID. The event updater does not silently reuse an old validated file after a failure.
+The refresh remains a separate pre-build step. Because `update:events` publishes canonical gzip directly, `yarn update:tree` can consume the refreshed cache immediately. `update:zip` no longer overwrites event gzip files from stale plain JSON; it validates the canonical event files and handles other legacy compressed artifacts. Then generate the static build, validate it, and publish a new CID. The event updater does not silently reuse an old validated file after a failure.
 
 ## 13. Mainnet RPC startup selection accepted unreachable or unsuitable endpoints
 
@@ -192,10 +200,12 @@ This is intentionally not the full Capability-aware RPC Pool. Once a startup cho
 
 ### 13.1 Verification performed
 
-- The full regression suite passed: 10 suites and 110 tests, including 15 new RPC health tests and 5 new selection-policy tests.
+- The full regression suite passed: 12 suites and 137 tests. This includes the original 15 RPC health and 5 selection-policy tests plus new coverage for stale-note identity, proof/relayer binding, Multicall poison positions, bounded RPC retries, missing/corrupt cache initialization, and canonical gzip publication.
 - ESLint on the changed files, `git diff --check`, and the Node 20 `yarn build:lts` production build passed.
 - A live probe through the committed health utility checked PublicNode, SentioRPC, Pocket and dRPC. All four returned the same recent mainnet block and passed the required `eth_call` and `eth_feeHistory` checks. PublicNode, SentioRPC and Pocket were `healthy`; dRPC was `degraded` because its optional priority-fee suggestion failed transiently in that sample. It remained valid and ranked after healthy candidates.
 - Unmeasured `getLogs` and archive-state capabilities stayed `null`. The probe did not submit transactions or change proof/wallet behavior.
+- A live dry run of the hardened updater rebuilt all four mainnet ETH withdrawal histories from deployment through block 26,743,977 (74,395 / 97,590 / 80,868 / 49,728 unique events for 0.1 / 1 / 10 / 100 ETH), with the recent RPC tail and on-chain spent samples passing. The written canonical gzip files loaded through the existing cache reader.
+- A live incremental ETH deposit run validated four pools against on-chain `nextIndex` and rebuilt MiMC roots through block 26,743,985 and published both artifacts. Dry-run artifacts were written only under `/tmp`.
 
 ## 14. Why mainnet relayers `4.1.6` and `4.1.7` are blocked
 

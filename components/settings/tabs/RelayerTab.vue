@@ -260,6 +260,7 @@ export default {
     },
     onSave() {
       this.SET_SELECTED_RELAYER(this.relayer)
+      this.$store.commit('application/INVALIDATE_RELAYER_PROOFS')
 
       if (this.isEnabledEthPurchase) {
         this.SET_ETH_TO_RECEIVE_MODE({ isCustom: this.isEthPurchaseEdited })

@@ -189,7 +189,8 @@ export default {
         type: null,
         message: ''
       },
-      timePassed: ''
+      timePassed: '',
+      noteLoadGeneration: 0
     }
   },
   computed: {
@@ -254,6 +255,7 @@ export default {
         !!this.error.type ||
         this.hasErrorNote ||
         (this.withdrawType === 'relayer' && !this.selectedRelayer) ||
+        (this.withdrawType === 'relayer' && this.isLoadingRelayers) ||
         (this.withdrawType === 'relayer' && this.quoteStatus === 'quoting') ||
         !this.isValidAddress
       )
@@ -300,6 +302,7 @@ export default {
     },
     withdrawNote: {
       async handler(withdrawNote) {
+        const loadGeneration = ++this.noteLoadGeneration
         this.error = {
           type: '',
           message: ''
@@ -310,6 +313,7 @@ export default {
           // A changed (or cleared) note must never leave the previous note's
           // quote displayable or usable.
           this.$store.dispatch('fees/invalidateWithdrawalQuote')
+          if (loadGeneration !== this.noteLoadGeneration || withdrawNote !== this.withdrawNote) return
           this.isSpent = false
           this.depositsPast = null
           this.depositTxHash = null
@@ -332,6 +336,9 @@ export default {
 
             const event = await this.$store.dispatch('application/loadDepositEvent', { withdrawNote })
 
+            // loadDepositEvent is asynchronous. A slower older note must not
+            // overwrite the statistic or start a quote for a newer note.
+            if (loadGeneration !== this.noteLoadGeneration || withdrawNote !== this.withdrawNote) return
             if (!event) {
               throw new Error(this.$t('thereIsNoRelatedDeposit'))
             }
@@ -348,6 +355,7 @@ export default {
               })
             }
             this.$store.dispatch('application/setAndUpdateStatistic', { currency, amount: Number(amount) })
+            if (loadGeneration !== this.noteLoadGeneration || withdrawNote !== this.withdrawNote) return
             this.$store.dispatch('fees/calculateWithdrawalFeeViaRelayer', {})
             this.$store.dispatch('loading/updateProgress', { progress: -1 })
             this.depositsPast = Number(depositsPast) <= 0 ? 0 : depositsPast
@@ -356,12 +364,13 @@ export default {
             this.isSpent = isSpent
           }
         } catch (err) {
+          if (loadGeneration !== this.noteLoadGeneration || withdrawNote !== this.withdrawNote) return
           this.error = {
             type: this.$t('error'),
             message: err.message
           }
         } finally {
-          this.$store.dispatch('loading/disable')
+          if (loadGeneration === this.noteLoadGeneration) this.$store.dispatch('loading/disable')
         }
       }
     },
@@ -390,6 +399,10 @@ export default {
       this.withdrawAddress = ''
       this.withdrawNote = ''
     })
+  },
+  beforeDestroy() {
+    this.noteLoadGeneration += 1
+    this.$store.dispatch('loading/disable')
   },
   methods: {
     async getKeys() {

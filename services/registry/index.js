@@ -250,12 +250,9 @@ class RelayerRegister {
       console.warn(`Multicall3 batch of ${chunkCalls.length} failed (${err.message}), splitting...`)
       const mid = Math.ceil(chunkCalls.length / 2)
       const left = await this.callMulticallChunk(chunkCalls.slice(0, mid))
-      if (!left.complete && left.results.every((entry) => !entry)) {
-        return {
-          results: [...left.results, ...new Array(chunkCalls.length - mid).fill(null)],
-          complete: false
-        }
-      }
+      // A rejected aggregate may contain one unavailable relayer rather than
+      // a dead RPC. Always probe the right siblings and later chunks so a
+      // poison entry at the start or middle cannot hide healthy relayers.
       const right = await this.callMulticallChunk(chunkCalls.slice(mid))
       return {
         results: [...left.results, ...right.results],
@@ -304,11 +301,6 @@ class RelayerRegister {
           console.warn(`Relayer call failed (allowFailure): ${relayers[globalIndex].ensName}`)
         }
       })
-
-      if (!complete && multicallResults.every((entry) => !entry)) {
-        console.error('Relayer validation aborted: RPC is unavailable for this chunk')
-        break
-      }
     }
 
     const validRelayers = allRelayersData.reduce((acc, curr, index) => {

@@ -42,8 +42,8 @@ jest.mock('@tornado/websnark/src/utils', () => ({
 
 const applicationActions = applicationModule.actions
 
-const OLD_RELAYER = '0x' + '11'.repeat(20)
 const NEW_RELAYER = '0x' + '22'.repeat(20)
+const RELAYER_URL = 'https://relayer.example/'
 const RECIPIENT = BigInt('0x' + '33'.repeat(20))
 const STALE_CACHED_FEE = '999999999999999999999999'
 const FRESH_FEE = '123456789012345678'
@@ -54,6 +54,10 @@ function createContext({ netId = 1, providedQuote } = {}) {
 
   const freshQuote = Object.freeze({
     relayerAddress: NEW_RELAYER,
+    relayerUrl: RELAYER_URL,
+    netId,
+    currency: 'eth',
+    amount: 1,
     fee: FRESH_FEE,
     refund: '0'
   })
@@ -73,7 +77,8 @@ function createContext({ netId = 1, providedQuote } = {}) {
       rootState: {
         relayer: {
           selectedRelayer: {
-            address: OLD_RELAYER,
+            address: NEW_RELAYER,
+            url: RELAYER_URL,
             tornadoServiceFee: 0.38
           }
         },
@@ -132,7 +137,20 @@ describe('proof fee snapshot isolation', () => {
     expect(mockWitnessInputs[0].refund).toBe(BigInt(0))
     expect(result.args[4]).toBe(mockFixedWidthHex(freshQuote.fee))
     expect(result.args[5]).toBe(mockFixedWidthHex(0))
-    expect(dispatch).toHaveBeenCalledWith('fees/requestWithdrawalQuote', { tx: {} }, { root: true })
+    expect(result.binding).toEqual({
+      netId: 1,
+      currency: 'eth',
+      amount: '1',
+      relayerAddress: NEW_RELAYER,
+      relayerUrl: RELAYER_URL,
+      fee: FRESH_FEE,
+      refund: '0'
+    })
+    expect(dispatch).toHaveBeenCalledWith(
+      'fees/requestWithdrawalQuote',
+      { tx: {}, expected: { netId: 1, currency: 'eth', amount: 1 } },
+      { root: true }
+    )
     expect(dispatch).not.toHaveBeenCalledWith(
       'fees/calculateWithdrawalFeeViaRelayer',
       expect.anything(),
@@ -143,6 +161,10 @@ describe('proof fee snapshot isolation', () => {
   test('an explicitly supplied final quote is used verbatim even if Vuex cache differs', async () => {
     const suppliedQuote = Object.freeze({
       relayerAddress: NEW_RELAYER,
+      relayerUrl: RELAYER_URL,
+      netId: 1,
+      currency: 'eth',
+      amount: 1,
       fee: '777777777',
       refund: '123456'
     })
@@ -161,6 +183,56 @@ describe('proof fee snapshot isolation', () => {
       expect.anything(),
       expect.anything()
     )
+  })
+
+  test.each([
+    ['currency', { currency: 'usdc' }],
+    ['amount', { amount: '10' }],
+    ['network', { netId: 56 }]
+  ])(
+    'rejects a supplied quote for a different note %s without generating a witness',
+    async (_label, changed) => {
+      const suppliedQuote = Object.freeze({
+        relayerAddress: NEW_RELAYER,
+        relayerUrl: RELAYER_URL,
+        netId: 1,
+        currency: 'eth',
+        amount: 1,
+        fee: '777',
+        refund: '0',
+        ...changed
+      })
+      const { context, args } = createContext({ providedQuote: suppliedQuote })
+      await expect(applicationActions.createSnarkProof(context, args)).rejects.toThrow(
+        'Withdrawal quote does not match this note'
+      )
+      expect(mockWitnessInputs).toHaveLength(0)
+    }
+  )
+
+  test('rejects proof generation if the selected relayer endpoint changes before the proof is bound', async () => {
+    const suppliedQuote = Object.freeze({
+      relayerAddress: NEW_RELAYER,
+      relayerUrl: RELAYER_URL,
+      netId: 1,
+      currency: 'eth',
+      amount: 1,
+      fee: '777',
+      refund: '0'
+    })
+    const { context, args } = createContext({ providedQuote: suppliedQuote })
+    context.rootState.relayer.selectedRelayer.url = 'https://different-relayer.example/'
+    await expect(applicationActions.createSnarkProof(context, args)).rejects.toThrow(
+      'Selected relayer changed while generating the proof'
+    )
+    expect(mockWitnessInputs).toHaveLength(0)
+  })
+
+  test('changing the relayer removes cached proofs so they cannot be sent to the new endpoint', () => {
+    const state = { notes: { a: { proof: '0xa' }, b: { proof: '0xb' } } }
+    const vm = { $delete: (object, key) => delete object[key] }
+    applicationModule.mutations.INVALIDATE_RELAYER_PROOFS.call({ _vm: vm }, state)
+    expect(state.notes).toEqual({})
   })
 
   test.each([
@@ -202,6 +274,7 @@ describe('mainnet ERC-20 fee and refund binding', () => {
       relayer: {
         selectedRelayer: {
           address: NEW_RELAYER,
+          url: RELAYER_URL,
           tornadoServiceFee: 0.38
         }
       },
@@ -269,6 +342,7 @@ describe('mainnet ERC-20 fee and refund binding', () => {
 
       const { context: proofContext, args } = createContext({ providedQuote: quote })
       args.note.currency = token
+      args.note.amount = 1000
       const result = await applicationActions.createSnarkProof(proofContext, args)
 
       expect(mockWitnessInputs).toHaveLength(1)
@@ -302,6 +376,7 @@ describe('mainnet ERC-20 fee and refund binding', () => {
 
     const { context: proofContext, args } = createContext({ providedQuote: quote })
     args.note.currency = 'dai'
+    args.note.amount = 1000
     const result = await applicationActions.createSnarkProof(proofContext, args)
 
     expect(mockWitnessInputs[0].fee).toBe(BigInt(TOKEN_FEE))
@@ -355,6 +430,7 @@ describe('fees quote construction', () => {
       relayer: {
         selectedRelayer: {
           address: NEW_RELAYER,
+          url: RELAYER_URL,
           tornadoServiceFee: 0.38
         }
       },
@@ -482,5 +558,26 @@ describe('ETH purchase preference', () => {
 
     expect(commit).toHaveBeenCalledWith('SAVE_DEFAULT_ETH_TO_RECEIVE', { ethToReceive: '777777' })
     expect(commit).not.toHaveBeenCalledWith('SAVE_ETH_TO_RECEIVE', expect.anything())
+  })
+})
+
+describe('network-switch withdrawal selection', () => {
+  test('restores the retained note currency and amount on its own network', () => {
+    const commit = jest.fn()
+    applicationActions.setNativeCurrency(
+      { commit, state: { withdrawNote: 'tornado-dai-100-1-deadbeef' } },
+      { netId: 1 }
+    )
+    expect(commit).toHaveBeenCalledWith('SET_SELECTED_INSTANCE', { currency: 'dai', amount: 100 })
+    expect(commit).toHaveBeenCalledWith('SET_SELECTED_STATISTIC', { currency: 'dai', amount: 100 })
+  })
+
+  test('falls back to the native default when no note belongs to the target network', () => {
+    const commit = jest.fn()
+    applicationActions.setNativeCurrency(
+      { commit, state: { withdrawNote: 'tornado-dai-100-56-deadbeef' } },
+      { netId: 1 }
+    )
+    expect(commit).toHaveBeenCalledWith('SET_SELECTED_STATISTIC', { currency: 'eth', amount: 0.1 })
   })
 })

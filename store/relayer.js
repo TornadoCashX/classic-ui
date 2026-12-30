@@ -7,6 +7,7 @@ import { httpConfig } from '@/constants'
 import { schema, relayerRegisterService } from '@/services'
 import { createChainIdState, parseNote } from '@/utils'
 import { isRewardAccountAccepted, isSupportedRelayerVersion } from '@/utils/relayerCompatibility'
+import { assertProofMatchesBinding } from '@/utils/withdrawalBinding'
 
 import ENSABI from '@/abis/ENS.abi.json'
 import networkConfig from '@/networkConfig'
@@ -319,6 +320,7 @@ export const actions = {
         stakeBalance,
         tornadoServiceFee
       })
+      commit('application/INVALIDATE_RELAYER_PROOFS', null, { root: true })
       dispatch('fees/invalidateWithdrawalQuote', null, { root: true })
       if (rootState.application.withdrawNote) {
         dispatch('fees/calculateWithdrawalFeeViaRelayer', {}, { root: true })
@@ -427,13 +429,16 @@ export const actions = {
     }
   },
   async relayTornadoWithdraw({ state, commit, dispatch, rootState }, { note }) {
-    const { currency, netId, amount, commitmentHex } = parseNote(note)
+    const parsedNote = parseNote(note)
+    const { currency, netId, amount, commitmentHex } = parsedNote
 
     const config = networkConfig[`netId${netId}`]
     const contract = config.tokens[currency].instanceAddress[amount]
+    const cachedProof = rootState.application.notes[note]
+    assertProofMatchesBinding(cachedProof, { note: parsedNote, relayer: state.selectedRelayer })
 
     try {
-      const { proof, args } = rootState.application.notes[note]
+      const { proof, args } = cachedProof
       const message = {
         args,
         proof,
