@@ -1,0 +1,16 @@
+const path = require('path')
+const { isRedundantPlainCache } = require('@/scripts/ipfsUpload')
+
+describe('IPFS build path filtering', () => {
+  test('uses clean paths relative to dist and skips only duplicate plaintext events and trees', () => {
+    const src = path.resolve('./dist')
+    const relative = (file) => path.relative(src, path.resolve(file)).replace(/\\/g, '/')
+    expect(relative('./dist/events/deposits_1_eth_1.json')).toBe('events/deposits_1_eth_1.json')
+    expect(isRedundantPlainCache('events/deposits_1_eth_1.json')).toBe(true)
+    expect(isRedundantPlainCache('trees/deposits_1_eth_1_slice1.json')).toBe(true)
+    expect(isRedundantPlainCache('events/deposits_1_eth_1.json.gz')).toBe(false)
+    expect(isRedundantPlainCache('trees/deposits_1_eth_1_bloom.json.gz')).toBe(false)
+    expect(isRedundantPlainCache('_nuxt/manifest.json')).toBe(false)
+    expect(isRedundantPlainCache('events/readme.txt')).toBe(false)
+  })
+})

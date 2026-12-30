@@ -2,10 +2,10 @@
 // Supports PINATA_JWT (preferred) or the legacy PINATA_API_KEY/SECRET pair.
 require('dotenv').config()
 const fs = require('fs')
+const path = require('path')
 const axios = require('axios')
 const FormData = require('form-data')
 const recursive = require('recursive-fs')
-const basePathConverter = require('base-path-converter')
 
 const MAX_PINS = 5
 const baseUrl = 'https://api.pinata.cloud'
@@ -48,14 +48,15 @@ async function pinBuild() {
     throw new Error(`Build directory not found: ${src}`)
   }
   const { files } = await recursive.readdirr(src)
-  const uploadFiles = files.filter((file) => !isRedundantPlainCache(basePathConverter(src, file)))
+  const relativePath = (file) => path.relative(path.resolve(src), path.resolve(file)).replace(/\\/g, '/')
+  const uploadFiles = files.filter((file) => !isRedundantPlainCache(relativePath(file)))
   const skipped = files.length - uploadFiles.length
   const data = new FormData()
   let totalBytes = 0
   uploadFiles.forEach((file) => {
     totalBytes += fs.statSync(file).size
     data.append('file', fs.createReadStream(file), {
-      filepath: basePathConverter(src, file)
+      filepath: relativePath(file)
     })
   })
   console.log(
