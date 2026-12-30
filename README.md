@@ -41,6 +41,13 @@ if it fails, the UI keeps that choice and reports that the RPC is down. RPC
 candidates should be re-probed operationally before release; their listing is
 not a guarantee of third-party availability or privacy.
 
+Run the RPC checks and their regressions locally with:
+
+```bash
+yarn test test/rpc-health.spec.js test/rpc-selection.spec.js --runInBand --coverage=false
+yarn test --runInBand --coverage=false
+```
+
 ## Architecture
 
 For detailed explanation on how things work, checkout [Nuxt.js docs](https://nuxtjs.org).

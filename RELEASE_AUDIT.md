@@ -190,6 +190,13 @@ The refresh remains a separate pre-build step. After a successful event refresh,
 
 This is intentionally not the full Capability-aware RPC Pool. Once a startup choice succeeds it remains fixed; a runtime failure does not auto-switch. Fees/price actions, quote/proof lifecycle, Web3 provider and relayer submission are unchanged. Full runtime failover and capability routing remain separate future work.
 
+### 13.1 Verification performed
+
+- The full regression suite passed: 10 suites and 110 tests, including 15 new RPC health tests and 5 new selection-policy tests.
+- ESLint on the changed files, `git diff --check`, and the Node 20 `yarn build:lts` production build passed.
+- A live probe through the committed health utility checked PublicNode, SentioRPC, Pocket and dRPC. All four returned the same recent mainnet block and passed the required `eth_call` and `eth_feeHistory` checks. PublicNode, SentioRPC and Pocket were `healthy`; dRPC was `degraded` because its optional priority-fee suggestion failed transiently in that sample. It remained valid and ranked after healthy candidates.
+- Unmeasured `getLogs` and archive-state capabilities stayed `null`. The probe did not submit transactions or change proof/wallet behavior.
+
 ## 14. Why mainnet relayers `4.1.6` and `4.1.7` are blocked
 
 The exclusion of `4.1.6` and `4.1.7` is a deliberate compatibility policy, not an accidental version-check omission. Both can reject quotes from the new UI, but they do so for different reasons.
