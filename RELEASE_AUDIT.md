@@ -104,6 +104,9 @@ The mainnet `4.1.6` and `4.1.7` exclusions are intentional; their rationale is d
 - `this.$provider.initProvider` receives the selected provider through a managed facade, so all requests go to that wallet.
 - A legacy `window.ethereum` entry is exposed only when no EIP-6963 wallet announces. Saved wallets that disappear are not silently replaced.
 - UUID/RDNS selection is persisted and restored on reload.
+- Saved legacy `metamask` sessions try EIP-6963 `io.metamask` first, then migrate through the legacy injected entry; old generic/mobile wallet names resume through that legacy entry instead of being unconditionally logged out.
+- The provider selection is committed before cold-load unsupported-chain detection, so `checkMismatchNetwork` can resolve the saved provider and display the network mismatch state.
+- EIP-6963 discovery does not imply MetaMask's encryption API support. All injected wallets default to `isPartialSupport:true`; only the `io.metamask` RDNS is treated as full on-chain-account support. Other wallets keep recovery-key backup available without offering unsupported `eth_getEncryptionPublicKey`/`eth_decrypt`.
 
 WalletConnect was removed completely: its connector service, store branches, reconnection flow, socket listeners, button, styles, icon, environment variable, and `@walletconnect/web3-provider` dependency were deleted. Only cleanup of old `walletconnect` browser storage remains, so stale sessions are discarded and the user reconnects with an injected wallet.
 
@@ -117,6 +120,7 @@ WalletConnect was removed completely: its connector service, store branches, rec
 - a managed provider facade tracks both the application's listeners and the internal listeners attached by `nuxt-web3-provider`;
 - logout and wallet switches remove all tracked listeners from the old provider;
 - `chainChanged` uses the chain ID from the event instead of a captured initial value.
+- Cold-load migration commits the discovered wallet selection before checking its chain, avoiding swallowed "provider unavailable" errors on unsupported networks.
 
 The wallet buttons were also simplified so only the real EIP-6963 icon is rendered. The inherited empty `::before` icon was removed and the icon was set to 36 by 36 pixels.
 
@@ -136,6 +140,8 @@ The wallet buttons were also simplified so only the real EIP-6963 icon is render
 **Problem:** The layout displayed the new-version notice whenever the notification flag was empty, including the first visit in a clean browser.
 
 **Fix:** `utils/versionNotice.js` records the deployed application version in `seenAppVersion`.
+
+Browsers from the previous UI with the legacy `hasNotify` flag but no `seenAppVersion` are treated as returning users (`legacy-notified` baseline), so the first upgraded visit can announce the commit change. Truly fresh browsers still establish a silent baseline.
 
 - A first visit only establishes a baseline.
 - Reopening the same deployed version does not notify.
@@ -173,6 +179,8 @@ The wallet buttons were also simplified so only the real EIP-6963 icon is render
   - On-chain withdrawal validation checks a deterministic sample of merged nullifiers with `isSpent(bytes32)` in addition to the complete uniqueness/structure checks.
   - Output is published only after all validations pass: both plain JSON and the canonical `.json.gz` are written to temporary files, the gzip is inflated and checked, then renamed into place with the canonical gzip last. Runtime and tree readers therefore see the old complete snapshot or the new complete snapshot. Any Graph, RPC, continuity, count, or root failure exits non-zero and leaves the existing canonical cache untouched.
   - RPC retries are bounded per failed range; only confirmed range/size errors are split, preventing persistent rate limits from recursively multiplying requests.
+  - The legacy encrypted-note updater now shares the same adaptive strict RPC reader. Failed chunks throw instead of being swallowed, events are validated/deduplicated, and canonical JSON plus gzip are published atomically through temporary renames only after the fetch succeeds. `update:zip` validates encrypted-note and event gzip files directly and fails on corrupt/duplicate artifacts instead of treating them as empty.
+  - Graph requests use the project's explicit `node-fetch` dependency with a 20-second per-attempt timeout, keeping the updater compatible with Node 14 and preventing indefinitely stalled gateways.
   - `UPDATE_RPC_URL` selects a dedicated or archival RPC for the refresh without editing `networkConfig.js`. `UPDATE_EVENTS_OUTPUT_DIR` allows a local dry run without replacing tracked caches. `scripts/helpers/download.js` also respects the RPC override for the separate encrypted-note updater.
 
 The refresh remains a separate pre-build step. Because `update:events` publishes canonical gzip directly, `yarn update:tree` can consume the refreshed cache immediately. `update:zip` no longer overwrites event gzip files from stale plain JSON; it validates the canonical event files and handles other legacy compressed artifacts. Then generate the static build, validate it, and publish a new CID. The event updater does not silently reuse an old validated file after a failure.
@@ -194,7 +202,8 @@ The refresh remains a separate pre-build step. Because `update:events` publishes
   - Removed the duplicate MEV Blocker entries and endpoints that failed the probe (bad gateway, HTTP 410, HTTP 429 or dead DNS) from the default list.
   - Adds mainnet `rpcHealth` thresholds (`timeoutMs`, `maxBlockAgeMs`). This is a point-in-time operational choice, not a guarantee of future availability or privacy.
 - Updated `store/settings.js`.
-  - Mainnet checks use the new health observations. When the saved predefined endpoint fails, configured candidates are probed and ranked healthy → degraded → invalid while retaining configured order and preferring a healthy primary.
+  - Mainnet checks use the new health observations. When the saved predefined endpoint fails, configured candidates are probed sequentially in priority order and stop at the first healthy node. Degraded nodes are only retained if no healthy candidate exists. This preserves healthy-over-degraded preference without disclosing one failed lookup to every public provider simultaneously.
+  - Freshness prefers the RPC response's HTTP `Date` header over the local device clock, avoiding false stale/future rejection when a user's clock is skewed; providers/mocks without that header fall back to local time.
   - Records RPC provenance (`default` or `custom`). A failed custom RPC throws the existing RPC-down error and does not fall through to predefined candidates or overwrite the saved choice. A custom RPC missing only optional fee methods remains usable as degraded.
   - Sidechain selection retains its existing `Web3.getChainId` path in this phase.
 
@@ -202,12 +211,14 @@ This is intentionally not the full Capability-aware RPC Pool. Once a startup cho
 
 ### 13.1 Verification performed
 
-- The full regression suite passed: 12 suites and 145 tests. This includes the original 15 RPC health and 5 selection-policy tests plus new coverage for stale-note identity, proof/relayer binding, expected-note forwarding before oracle calls, wallet-proof preservation, inherited token-key rejection, Multicall poison positions, node-wide RPC failures without request amplification, bounded RPC retries, missing/corrupt cache initialization, and canonical gzip publication.
+- The full regression suite passed: 12 suites and 146 tests. This includes the original RPC health/selection tests plus coverage for stale-note identity, proof/relayer binding, expected-note forwarding before oracle calls, wallet-proof preservation, inherited token-key rejection, Multicall poison positions, node-wide RPC failures without request amplification, bounded RPC retries, missing/corrupt cache initialization, canonical gzip publication, sequential private RPC fallback, and HTTP Date freshness under a skewed local clock.
 - ESLint on the changed files, `git diff --check`, and the Node 20 `yarn build:lts` production build passed.
 - A live probe through the committed health utility checked PublicNode, SentioRPC, Pocket and dRPC. All four returned the same recent mainnet block and passed the required `eth_call` and `eth_feeHistory` checks. PublicNode, SentioRPC and Pocket were `healthy`; dRPC was `degraded` because its optional priority-fee suggestion failed transiently in that sample. It remained valid and ranked after healthy candidates.
 - Unmeasured `getLogs` and archive-state capabilities stayed `null`. The probe did not submit transactions or change proof/wallet behavior.
 - A live dry run of the hardened updater rebuilt all four mainnet ETH withdrawal histories from deployment through block 26,744,054. Fresh Graph records were authoritative; 24 / 14 / 7 / 5 cached-only withdrawals for 1 / 10 / 0.1 / 100 ETH were absent from that Graph snapshot and were successfully recovered from verified on-chain receipts/logs. Final unique counts were 74,395 / 97,590 / 80,868 / 49,728 for 0.1 / 1 / 10 / 100 ETH. The recent RPC tail and on-chain spent samples passed, and written canonical gzip files loaded through the existing cache reader.
-- A live incremental ETH deposit run validated four pools against on-chain `nextIndex` and rebuilt MiMC roots through block 26,743,985 and published both artifacts. Dry-run artifacts were written only under `/tmp`.
+- A live incremental ETH deposit run validated four pools against on-chain `nextIndex` and rebuilt MiMC roots through block 26,744,085 and published both artifacts. Graph requests ran through the explicit `node-fetch` transport. Dry-run artifacts were written only under `/tmp`.
+- A live encrypted-note helper probe fetched 13 `EncryptedNote` events from a small recent mainnet range and returned only typed events; pointing it at an unreachable RPC rejected with `Invalid JSON RPC response` instead of returning the sentinel partial input.
+- Default `yarn test` coverage collection completes after removing unsupported optional chaining syntax from the wallet modal; all 146 tests still pass. Coverage currently instruments only untested Vue components and therefore reports zero percentages, so it is not used as a quantitative threshold.
 
 ## 14. Why mainnet relayers `4.1.6` and `4.1.7` are blocked
 

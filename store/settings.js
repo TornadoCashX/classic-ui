@@ -2,7 +2,7 @@
 import Web3 from 'web3'
 
 import networkConfig from '@/networkConfig'
-import { checkMainnetRpcHealth, rankRpcCandidates } from '@/utils/rpcHealth'
+import { checkMainnetRpcHealth } from '@/utils/rpcHealth'
 
 const getFirstRpcs = (acc, [netId, { rpcUrls }]) => {
   const [rpc] = Object.values(rpcUrls)
@@ -81,23 +81,27 @@ export const actions = {
 
     const { rpcUrls } = networkConfig[`netId${netId}`]
     const entries = Object.entries(rpcUrls)
-    const results = await Promise.all(
-      entries.map(([id, { name, url }]) =>
-        dispatch('checkRpc', { id, name, url, netId, isEthRpc, isCustom: false }).then((health) => ({
-          ...health,
-          name,
-          url
-        }))
-      )
-    )
-    results
-      .filter((result) => !result.isValid)
-      .forEach((result) => console.error('preselectRpc', result.url, result.error))
-
-    const [best] = rankRpcCandidates(results)
-    if (best && best.isValid) {
-      commit('SAVE_RPC', { netId, name: best.name, url: best.url })
-      return best
+    let degradedFallback = null
+    // Probe in configured priority order and stop at the first healthy node.
+    // This avoids simultaneously disclosing one failed lookup to every public
+    // provider. Degraded nodes are remembered only if no healthy node exists.
+    for (const [id, { name, url }] of entries) {
+      if (url === savedRpc.url) continue
+      const health = await dispatch('checkRpc', { id, name, url, netId, isEthRpc, isCustom: false })
+      const result = { ...health, name, url }
+      if (!result.isValid) {
+        console.error('preselectRpc', result.url, result.error)
+        continue
+      }
+      if (result.quality === 'healthy') {
+        commit('SAVE_RPC', { netId, name: result.name, url: result.url })
+        return result
+      }
+      if (!degradedFallback) degradedFallback = result
+    }
+    if (degradedFallback) {
+      commit('SAVE_RPC', { netId, name: degradedFallback.name, url: degradedFallback.url })
+      return degradedFallback
     }
     throw new Error(this.app.i18n.t('rpcSelectError'))
   },

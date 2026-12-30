@@ -130,6 +130,11 @@ export default {
       let previousVersion
       try {
         previousVersion = window.localStorage.getItem(SEEN_VERSION_STORAGE_KEY)
+        // Users of the previous UI have the legacy one-time flag but no commit
+        // baseline. Treat them as returning users so this upgrade is announced.
+        if (!previousVersion && window.localStorage.getItem('hasNotify')) {
+          previousVersion = 'legacy-notified'
+        }
       } catch (e) {
         return
       }

@@ -66,7 +66,8 @@ export const httpConfig = {
 export const PROVIDERS = {
   injected: {
     name: 'Browser Wallet',
-    isPartialSupport: false
+    // EIP-6963 discovery does not imply MetaMask's encryption API support.
+    isPartialSupport: true
   },
   metamask: {
     name: 'Metamask',

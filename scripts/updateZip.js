@@ -2,17 +2,24 @@ import { uniqBy } from 'lodash'
 
 import networkConfig, { enabledChains } from '../networkConfig'
 
-import { save } from './helpers'
 import { readEventCache } from './helpers/eventCache'
 
 const EVENTS_PATH = './static/events/'
 const EVENTS = ['Deposit', 'Withdrawal']
 
 function updateEncrypted(netId) {
-  try {
-    const file = `${EVENTS_PATH}encrypted_notes_${netId}.json`
-    save(file)
-  } catch {}
+  const config = networkConfig[`netId${netId}`]
+  const name = `encrypted_notes_${netId}.json`
+  const cachedEvents = readEventCache({
+    name,
+    directory: EVENTS_PATH,
+    deployedBlock: (config.constants && config.constants.ENCRYPTED_NOTES_BLOCK) || config.deployedBlock
+  }).events
+  const unique = uniqBy(cachedEvents, 'encryptedNote')
+  if (unique.length !== cachedEvents.length) {
+    throw new Error(`Encrypted-note cache ${name}.gz contains duplicate entries`)
+  }
+  console.log('cachedEncryptedNotes', unique.length, netId)
 }
 
 function updateCommon(netId) {

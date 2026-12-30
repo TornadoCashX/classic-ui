@@ -67,8 +67,13 @@ describe('startup RPC selection policy', () => {
         name: candidates[2][1].name,
         url: healthyUrl
       })
-      // savedRpc + one probe for every configured candidate
-      expect(dispatch).toHaveBeenCalledTimes(1 + candidates.length)
+      // savedRpc is probed once; its duplicate predefined entry is skipped,
+      // then one degraded candidate is checked before the healthy one.
+      expect(dispatch).toHaveBeenCalledTimes(3)
+      expect(dispatch).not.toHaveBeenCalledWith(
+        'checkRpc',
+        expect.objectContaining({ url: candidates[3][1].url })
+      )
     } finally {
       error.mockRestore()
     }

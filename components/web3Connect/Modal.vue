@@ -52,7 +52,7 @@ export default {
       this.onboarding.startOnboarding()
     },
     walletIcon(wallet) {
-      const icon = wallet?.icon
+      const icon = wallet && wallet.icon
       return typeof icon === 'string' && /^data:image\/(png|jpe?g|webp|gif|svg\+xml);/i.test(icon) ? icon : ''
     },
     async _web3Connect(selection) {

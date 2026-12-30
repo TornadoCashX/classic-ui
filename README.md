@@ -107,6 +107,23 @@ existing cache. RPC retry limits apply to the whole failed range; only confirmed
 range/size errors are recursively split. `update:encrypted`, `update:tree`,
 `update:zip` and the static build remain separate subsequent steps.
 
+`yarn update:encrypted` now uses the same bounded adaptive RPC reader. An RPC
+failure aborts instead of writing a partial encrypted-note cache. After all
+events are fetched and validated, both plain JSON and canonical `.json.gz` are
+published through temporary-file renames. `yarn update:zip` validates the
+canonical gzip artifact for encrypted notes and event caches; corrupt/duplicate
+files fail the command instead of being treated as empty.
+
+`UPDATE_EVENTS_OUTPUT_DIR=/tmp/.../` also redirects encrypted-note output for a
+dry run. `UPDATE_RPC_URL` should point to a reliable RPC with the required log
+range support.
+
+Mainnet RPC startup selection probes candidates sequentially in configured
+priority order and stops at the first healthy node. It only continues to a
+backup when a candidate is invalid or degraded; it does not contact every public
+provider in parallel. Freshness prefers the RPC HTTP `Date` header when present
+so a skewed local device clock does not automatically reject a healthy node.
+
 ### Example for Ethereum Mainnet:
 
 You may set in [`networkConfig.js`](./networkConfig.js) the `blockSyncInterval` (def: 10_000) to the maximum value allowed by your RPC provider. Command usage follows below.

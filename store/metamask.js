@@ -26,8 +26,12 @@ const state = () => {
 }
 
 const getters = {
-  isPartialSupport(state) {
-    return state.providerConfig.isPartialSupport
+  isPartialSupport(state, getters) {
+    if (state.providerName === 'injected') {
+      const selected = getters.selectedWallet
+      return !selected || selected.rdns !== 'io.metamask'
+    }
+    return Boolean(state.providerConfig.isPartialSupport)
   },
   hasEthAccount(state) {
     return state.ethAccount !== null

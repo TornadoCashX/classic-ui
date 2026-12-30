@@ -131,6 +131,25 @@ describe('mainnet startup RPC health', () => {
     expect(health.error).toBe('stale-block')
   })
 
+  test('uses the RPC HTTP Date header for freshness when the local device clock is skewed', async () => {
+    const baseFetch = healthyFetch()
+    const fetchImpl = async (url, options) => {
+      const response = await baseFetch(url, options)
+      return {
+        ...response,
+        headers: {
+          get: (name) => (String(name).toLowerCase() === 'date' ? new Date(NOW).toUTCString() : null)
+        }
+      }
+    }
+    const skewedNow = NOW + 10 * 60 * 1000
+    const health = await check(fetchImpl, { now: () => skewedNow })
+
+    expect(health.isValid).toBe(true)
+    expect(health.quality).toBe('healthy')
+    expect(health.lastCheckedAt).toBe(skewedNow)
+  })
+
   test('rejects an implausibly future block timestamp', async () => {
     const futureTimestamp = NOW / 1000 + 61
     const health = await check(

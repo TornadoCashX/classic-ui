@@ -2,10 +2,11 @@ import fs from 'fs'
 import zlib from 'zlib'
 import Web3 from 'web3'
 
-import networkConfig, { blockSyncInterval } from '../../networkConfig'
+import networkConfig from '../../networkConfig'
+import { fetchEventsAdaptive } from './eventRanges'
 
 export function download({ name, directory }) {
-  const path = `${directory}${name}.gz`.toLowerCase()
+  const path = `${directory}${name}.gz`.replace(/[^/\\]+$/, (fileName) => fileName.toLowerCase())
 
   const data = fs.readFileSync(path, { flag: 'as+' })
   const content = zlib.inflateSync(data)
@@ -35,8 +36,6 @@ export function loadCachedEvents({ name, directory, deployedBlock }) {
 }
 
 export async function getPastEvents({ type, fromBlock, netId, events, contractAttrs }) {
-  let downloadedEvents = events
-
   let [{ url: rpcUrl }] = Object.values(networkConfig[`netId${netId}`].rpcUrls)
   rpcUrl = process.env.UPDATE_RPC_URL || process.env.CUSTOM_RPC_URL || rpcUrl
 
@@ -46,44 +45,25 @@ export async function getPastEvents({ type, fromBlock, netId, events, contractAt
 
   const currentBlockNumber = await web3.eth.getBlockNumber()
   // PoS networks index blocks too fast, so a buffer is needed
-  const blockNumberBuffer = currentBlockNumber - 3
-  const blockDifference = Math.ceil(blockNumberBuffer - fromBlock)
+  const toBlock = currentBlockNumber - 3
+  if (fromBlock > toBlock) return events || []
 
-  // eth_logs and eth_filter are restricted > 10,000 block queries
-  const blockRange = blockSyncInterval || 10_000
-
-  let chunksCount = blockDifference === 0 ? 1 : Math.ceil(blockDifference / blockRange)
-  const chunkSize = Math.ceil(blockDifference / chunksCount)
-
-  let toBlock = fromBlock + chunkSize
-
-  if (fromBlock < currentBlockNumber) {
-    if (toBlock >= currentBlockNumber) {
-      toBlock = currentBlockNumber
-      chunksCount = 1
+  console.log(`Fetching ${type}, chainId - ${netId}, blocks ${fromBlock}-${toBlock}`)
+  const downloadedEvents = await fetchEventsAdaptive({
+    contract,
+    type,
+    fromBlock,
+    toBlock,
+    delayMs: 200,
+    maxRetries: 3,
+    backoffMs: 500,
+    onSplit: ({ fromBlock: from, toBlock: to, nextSize, error }) => {
+      console.warn(`${type} range ${from}-${to} rejected (${error}); splitting to <= ${nextSize} blocks`)
+    },
+    onRetry: ({ fromBlock: from, toBlock: to, attempt, waitMs, error }) => {
+      console.warn(`${type} range ${from}-${to} retry ${attempt} after ${waitMs}ms (${error})`)
     }
-
-    console.log(`Fetching ${type}, chainId - ${netId}`, `chunksCount - ${chunksCount}`)
-
-    for (let i = 0; i < chunksCount; i++)
-      try {
-        await new Promise((resolve) => setTimeout(resolve, 200))
-
-        console.log(`fromBlock - ${fromBlock}`)
-        console.log(`toBlock - ${toBlock}`)
-
-        const eventsChunk = await contract.getPastEvents(type, { fromBlock, toBlock })
-
-        if (eventsChunk) {
-          downloadedEvents = downloadedEvents.concat(eventsChunk)
-          console.log('downloaded events count - ', eventsChunk.length)
-          console.log('____________________________________________')
-        }
-        fromBlock = toBlock
-        toBlock += chunkSize
-      } catch (err) {
-        console.log('getPastEvents events', `chunk number - ${i}, has error: ${err.message}`)
-      }
-  }
-  return downloadedEvents
+  })
+  console.log('downloaded events count - ', downloadedEvents.length)
+  return (events || []).concat(downloadedEvents)
 }

@@ -1,3 +1,5 @@
+import nodeFetch from 'node-fetch'
+
 // Node-side Graph client used only by the cache refresh scripts. It does not
 // depend on browser storage or the frontend Apollo client.
 export const GRAPH_ENDPOINTS = {
@@ -26,19 +28,32 @@ export async function graphRequest({
   endpoint,
   query,
   variables,
-  fetchImpl = fetch,
+  fetchImpl = nodeFetch,
   maxRetries = 4,
   backoffMs = 750,
+  timeoutMs = 20000,
   onRetry
 }) {
   let lastError
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const response = await fetchImpl(endpoint, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ query, variables })
+      let timer
+      const timeout = new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`Graph request timed out after ${timeoutMs}ms`)), timeoutMs)
       })
+      let response
+      try {
+        response = await Promise.race([
+          fetchImpl(endpoint, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ query, variables })
+          }),
+          timeout
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
       const payload = await response.json().catch(() => null)
       if (!response.ok) {
         throw new Error(`Graph HTTP ${response.status}: ${(payload && payload.message) || 'request failed'}`)
@@ -86,7 +101,7 @@ const WITHDRAWALS_QUERY = `
 
 const META_QUERY = `query { _meta { block { number } } }`
 
-export async function getGraphBlock({ endpoint, fetchImpl = fetch, onRetry }) {
+export async function getGraphBlock({ endpoint, fetchImpl = nodeFetch, onRetry }) {
   const data = await graphRequest({ endpoint, query: META_QUERY, fetchImpl, onRetry })
   const block = Number(data && data._meta && data._meta.block && data._meta.block.number)
   if (!Number.isSafeInteger(block) || block <= 0) throw new Error('Graph returned an invalid _meta block')
@@ -105,9 +120,10 @@ export async function fetchGraphBackfill({
   fromBlock,
   toBlock,
   pageSize = 1000,
-  fetchImpl = fetch,
+  fetchImpl = nodeFetch,
   maxRetries = 4,
   backoffMs = 750,
+  timeoutMs = 20000,
   onRetry,
   onPage
 }) {
@@ -127,6 +143,7 @@ export async function fetchGraphBackfill({
       fetchImpl,
       maxRetries,
       backoffMs,
+      timeoutMs,
       onRetry
     })
     const rows = data && data[field]

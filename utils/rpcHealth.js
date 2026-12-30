@@ -32,6 +32,16 @@ function errorCode(err) {
   return 'network-error'
 }
 
+function responseDateMs(headers) {
+  if (!headers) return null
+  let value
+  if (typeof headers.get === 'function') value = headers.get('date')
+  else if (typeof headers.date === 'string') value = headers.date
+  if (!value) return null
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
 /**
  * One JSON-RPC request with its own deadline. HTTP and JSON-RPC errors become
  * structured results so health checks never leak rejected sibling promises.
@@ -98,12 +108,18 @@ export async function rpcRequest({
       error.code = payload.error && payload.error.code ? `rpc-error-${payload.error.code}` : 'rpc-error'
       throw error
     }
-    return payload.result
+    return { result: payload.result, serverTimeMs: responseDateMs(response.headers) }
   })()
 
   try {
-    const result = await Promise.race([request, timeout])
-    return { ok: true, result, error: null, latencyMs: Math.max(0, now() - startedAt) }
+    const response = await Promise.race([request, timeout])
+    return {
+      ok: true,
+      result: response.result,
+      error: null,
+      latencyMs: Math.max(0, now() - startedAt),
+      serverTimeMs: response.serverTimeMs
+    }
   } catch (err) {
     return { ok: false, result: null, error: errorCode(err), latencyMs: Math.max(0, now() - startedAt) }
   } finally {
@@ -153,7 +169,11 @@ export async function checkMainnetRpcHealth(
   const blockTimestamp = block.ok && block.result ? toSafeNumber(block.result.timestamp) : null
   const baseFeePerGas = block.ok && block.result ? toSafeNumber(block.result.baseFeePerGas) : null
   const blockValid = blockNumber !== null && blockTimestamp !== null && baseFeePerGas !== null
-  const ageMs = blockValid ? checkedAt - blockTimestamp * 1000 : null
+  // Prefer the RPC's HTTP Date header as the freshness reference. This keeps
+  // the check usable when the user's device clock is skewed; mocks/providers
+  // without a Date header fall back to the local clock.
+  const freshnessReference = (block.serverTimeMs || checkedAt) - blockTimestamp * 1000
+  const ageMs = blockValid ? freshnessReference : null
   const blockFresh = blockValid && ageMs <= maxBlockAgeMs && ageMs >= -Math.abs(maxFutureSkewMs)
   const callOk = call.ok && typeof call.result === 'string' && HEX.test(call.result)
   const feeHistoryOk =
