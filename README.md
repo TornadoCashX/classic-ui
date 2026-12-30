@@ -39,6 +39,32 @@ For detailed explanation on how things work, checkout [Nuxt.js docs](https://nux
 
 After updating cached files do not forget to use `yarn update:zip`.
 
+`yarn update:events` backfills historical events from The Graph, fetches the recent
+head with an RPC `eth_getLogs` request, and validates the merged result before
+atomically replacing a cache file. Deposit caches must match on-chain `nextIndex`
+and the rebuilt Merkle root must match `getLastRoot` at the snapshot block.
+
+Optional environment variables for a refresh:
+
+```bash
+# Override the RPC used by the event updater (including legacy encrypted-note sync)
+UPDATE_RPC_URL=https://your-reliable-ethereum-rpc
+
+# Override the Graph gateway API key
+GRAPH_API_KEY=your_graph_gateway_key
+
+# Number of recent blocks fetched through RPC instead of Graph (default: 10)
+UPDATE_RPC_TAIL_BLOCKS=10
+
+# Write validated uncompressed JSON to another directory for a dry run
+UPDATE_EVENTS_OUTPUT_DIR=/tmp/classic-ui-events-refresh/
+```
+
+A Graph error, RPC range failure that cannot be reduced further, missing event
+index, count mismatch or root mismatch aborts the process without replacing the
+existing cache. `update:encrypted`, `update:tree`, `update:zip` and the static
+build remain separate subsequent steps.
+
 ### Example for Ethereum Mainnet:
 
 You may set in [`networkConfig.js`](./networkConfig.js) the `blockSyncInterval` (def: 10_000) to the maximum value allowed by your RPC provider. Command usage follows below.

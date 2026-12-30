@@ -1,14 +1,22 @@
 import 'dotenv/config'
 
 import fs from 'fs'
-import { uniqBy } from 'lodash'
+import zlib from 'zlib'
+import Web3 from 'web3'
+import { MerkleTree } from '@tornado/fixed-merkle-tree'
+import { buildMimcSponge } from 'circomlibjs'
 
 import networkConfig, { enabledChains } from '../networkConfig'
 import ABI from '../abis/Instance.abi.json'
-
-import { loadCachedEvents, getPastEvents } from './helpers'
+import { fetchEventsAdaptive } from './helpers/eventRanges'
+import { fetchGraphBackfill, getGraphBlock, getGraphEndpoint } from './helpers/graphBackfill'
 
 const EVENTS_PATH = './static/events/'
+const OUTPUT_PATH = process.env.UPDATE_EVENTS_OUTPUT_DIR || EVENTS_PATH
+const TREE_LEVELS = 20
+const BLOCK_SAFETY_BUFFER = 3
+const MAX_WITHDRAWAL_RANGE = 10000
+const RPC_TAIL_BLOCKS = Number(process.env.UPDATE_RPC_TAIL_BLOCKS || 10)
 
 function parseArg(netId, tokenOrEvent) {
   const { tokens } = networkConfig[`netId${netId}`]
@@ -24,9 +32,9 @@ function parseArg(netId, tokenOrEvent) {
 function parseDepositEvent({ blockNumber, transactionHash, returnValues }) {
   const { commitment, leafIndex, timestamp } = returnValues
   return {
-    timestamp,
+    timestamp: Number(timestamp),
     commitment,
-    blockNumber,
+    blockNumber: Number(blockNumber),
     transactionHash,
     leafIndex: Number(leafIndex)
   }
@@ -37,66 +45,252 @@ function parseWithdrawalEvent({ blockNumber, transactionHash, returnValues }) {
   return {
     to,
     fee,
-    blockNumber,
+    blockNumber: Number(blockNumber),
     nullifierHash,
     transactionHash
   }
 }
 
-function filterWithdrawalEvents(events) {
-  return uniqBy(events, 'nullifierHash').sort((a, b) => a.blockNumber - b.blockNumber)
+function normalizeHex(value) {
+  return String(value || '').toLowerCase()
 }
 
-function filterDepositEvents(events) {
-  return events.filter((e, index) => Number(e.leafIndex) === index)
+function assertEventIdentity(existing, incoming) {
+  if (
+    existing.transactionHash &&
+    normalizeHex(existing.transactionHash) !== normalizeHex(incoming.transactionHash)
+  ) {
+    throw new Error(`Conflicting duplicate event at block ${incoming.blockNumber}`)
+  }
+}
+
+function validateDeposits(events) {
+  if (!Array.isArray(events) || events.length === 0) throw new Error('Deposit validation: empty event set')
+  let previousBlock = -1
+  events.forEach((event, index) => {
+    if (event.leafIndex !== index) {
+      throw new Error(`Deposit validation: expected leafIndex ${index}, got ${event.leafIndex}`)
+    }
+    if (!/^0x[0-9a-fA-F]{64}$/.test(event.commitment || '')) {
+      throw new Error(`Deposit validation: invalid commitment at leaf ${index}`)
+    }
+    if (!/^0x[0-9a-fA-F]{64}$/.test(event.transactionHash || '')) {
+      throw new Error(`Deposit validation: invalid transaction hash at leaf ${index}`)
+    }
+    if (!Number.isSafeInteger(event.blockNumber) || event.blockNumber < previousBlock) {
+      throw new Error(`Deposit validation: non-monotonic block at leaf ${index}`)
+    }
+    previousBlock = event.blockNumber
+  })
+}
+
+function validateWithdrawals(events) {
+  if (!Array.isArray(events) || events.length === 0) throw new Error('Withdrawal validation: empty event set')
+  const seen = new Set()
+  let previousBlock = -1
+  for (const event of events) {
+    if (!/^0x[0-9a-fA-F]{64}$/.test(event.nullifierHash || '')) {
+      throw new Error(`Withdrawal validation: invalid nullifier at block ${event.blockNumber}`)
+    }
+    const key = normalizeHex(event.nullifierHash)
+    if (seen.has(key)) throw new Error(`Withdrawal validation: duplicate nullifier ${event.nullifierHash}`)
+    seen.add(key)
+    if (!/^0x[0-9a-fA-F]{40}$/.test(event.to || '')) {
+      throw new Error(`Withdrawal validation: invalid recipient for ${event.nullifierHash}`)
+    }
+    if (!/^0x[0-9a-fA-F]{64}$/.test(event.transactionHash || '')) {
+      throw new Error(`Withdrawal validation: invalid transaction hash for ${event.nullifierHash}`)
+    }
+    if (!Number.isSafeInteger(event.blockNumber) || event.blockNumber < previousBlock) {
+      throw new Error(`Withdrawal validation: non-monotonic block for ${event.nullifierHash}`)
+    }
+    previousBlock = event.blockNumber
+  }
+}
+
+function mergeDeposits(cachedEvents, graphEvents, rpcEvents) {
+  const byLeaf = new Map()
+  for (const event of [...cachedEvents, ...graphEvents, ...rpcEvents]) {
+    const existing = byLeaf.get(event.leafIndex)
+    if (existing) assertEventIdentity(existing, event)
+    else byLeaf.set(event.leafIndex, event)
+  }
+  return Array.from(byLeaf.values()).sort((a, b) => a.leafIndex - b.leafIndex)
+}
+
+function mergeWithdrawals(cachedEvents, graphEvents, rpcEvents) {
+  const byNullifier = new Map()
+  for (const event of [...cachedEvents, ...graphEvents, ...rpcEvents]) {
+    const key = normalizeHex(event.nullifierHash)
+    const existing = byNullifier.get(key)
+    if (existing) assertEventIdentity(existing, event)
+    else byNullifier.set(key, event)
+  }
+  return Array.from(byNullifier.values()).sort((a, b) => a.blockNumber - b.blockNumber)
+}
+
+async function fetchRpcHead({ web3, address, eventName, fromBlock, toBlock, parser }) {
+  if (fromBlock > toBlock) return []
+  const contract = new web3.eth.Contract(ABI, address)
+  let cursor = fromBlock
+  const events = []
+  while (cursor <= toBlock) {
+    const rangeTo = Math.min(cursor + MAX_WITHDRAWAL_RANGE - 1, toBlock)
+    console.log(`RPC head ${eventName}: ${cursor}-${rangeTo}`)
+    const logs = await fetchEventsAdaptive({
+      contract,
+      type: eventName,
+      fromBlock: cursor,
+      toBlock: rangeTo,
+      onSplit: ({ fromBlock, toBlock: failedTo, nextSize, error }) => {
+        console.warn(
+          `RPC range ${fromBlock}-${failedTo} rejected (${error}); splitting to <= ${nextSize} blocks`
+        )
+      },
+      onRetry: ({ fromBlock, toBlock: retryTo, attempt, waitMs, error }) => {
+        console.warn(`RPC range ${fromBlock}-${retryTo} retry ${attempt} after ${waitMs}ms (${error})`)
+      }
+    })
+    events.push(...logs.map(parser))
+    cursor = rangeTo + 1
+  }
+  return events
+}
+
+async function validateDepositsOnChain({ web3, address, events, blockNumber, hashFunction }) {
+  const contract = new web3.eth.Contract(ABI, address)
+  const [nextIndexRaw, lastRoot] = await Promise.all([
+    contract.methods.nextIndex().call({}, blockNumber),
+    contract.methods.getLastRoot().call({}, blockNumber)
+  ])
+  const nextIndex = Number(nextIndexRaw)
+  if (nextIndex !== events.length) {
+    throw new Error(`On-chain validation: nextIndex=${nextIndex}, merged events=${events.length}`)
+  }
+  const tree = new MerkleTree(
+    TREE_LEVELS,
+    events.map((event) => event.commitment),
+    {
+      zeroElement: '21663839004416932945382355908790599225266501822907911457504978515578255421292',
+      hashFunction
+    }
+  )
+  const rootHex = `0x${BigInt(tree.root.toString())
+    .toString(16)
+    .padStart(64, '0')}`
+  if (normalizeHex(rootHex) !== normalizeHex(lastRoot)) {
+    throw new Error(`On-chain validation: rebuilt root ${rootHex} != getLastRoot ${lastRoot}`)
+  }
+  return { nextIndex, root: rootHex }
+}
+
+async function validateWithdrawalsOnChain({ web3, address, events, blockNumber }) {
+  const contract = new web3.eth.Contract(ABI, address)
+  // Graph supplies historical events; verify a deterministic sample directly
+  // against the contract at the snapshot block in addition to structural checks.
+  const indexes = new Set([0, events.length - 1])
+  const step = Math.max(1, Math.floor(events.length / 4))
+  for (let i = step; i < events.length; i += step) indexes.add(i)
+  for (const index of indexes) {
+    const event = events[index]
+    const spent = await contract.methods.isSpent(event.nullifierHash).call({}, blockNumber)
+    if (!spent) throw new Error(`On-chain validation: nullifier ${event.nullifierHash} is not spent`)
+  }
+}
+
+function writeAtomically(filePath, events) {
+  fs.mkdirSync(OUTPUT_PATH, { recursive: true })
+  const tmpPath = `${filePath}.tmp-${process.pid}`
+  fs.writeFileSync(tmpPath, JSON.stringify(events, null, 2) + '\n')
+  fs.renameSync(tmpPath, filePath)
 }
 
 async function main(netId, chosenToken, chosenEvent) {
-  const { tokens, deployedBlock } = networkConfig[`netId${netId}`]
+  const { tokens, rpcUrls, deployedBlock } = networkConfig[`netId${netId}`]
+  const rpcUrl = process.env.UPDATE_RPC_URL || process.env.CUSTOM_RPC_URL || Object.values(rpcUrls)[0].url
+  const web3 = new Web3(new Web3.providers.HttpProvider(rpcUrl))
+  const latestBlock = await web3.eth.getBlockNumber()
+  const targetBlock = latestBlock - BLOCK_SAFETY_BUFFER
+  const graphEndpoint = getGraphEndpoint(netId)
+  const graphMetaBlock = await getGraphBlock({ endpoint: graphEndpoint })
+  const graphCoverageTo = Math.min(graphMetaBlock - RPC_TAIL_BLOCKS, targetBlock)
+  const mimcSponge = await buildMimcSponge()
+  const hashFunction = (left, right) =>
+    mimcSponge.F.toString(mimcSponge.multiHash([BigInt(left), BigInt(right)]))
 
+  console.log(
+    `RPC target block: ${targetBlock}; Graph indexed block: ${graphMetaBlock}; Graph coverage capped at ${graphCoverageTo}; RPC tail blocks: ${RPC_TAIL_BLOCKS}`
+  )
   const tokenSymbols = chosenToken !== undefined ? [chosenToken] : Object.keys(tokens)
   const eventNames = chosenEvent !== undefined ? [chosenEvent] : ['Deposit', 'Withdrawal']
 
   for (const eventName of eventNames) {
-    // Get the parser that we need
     const parser = eventName === 'Deposit' ? parseDepositEvent : parseWithdrawalEvent
-    // Get the parser that we need
-    const filter = eventName === 'Deposit' ? filterDepositEvents : filterWithdrawalEvents
+    const isDeposit = eventName === 'Deposit'
 
     for (const tokenSymbol of tokenSymbols) {
-      // Now load the denominations and address
       const instanceData = Object.entries(tokens[tokenSymbol].instanceAddress)
+      for (const [denom, address] of instanceData) {
+        const name = `${eventName.toLowerCase()}s_${netId}_${tokenSymbol}_${denom}.json`
+        const cachedEvents = JSON.parse(zlib.inflateSync(fs.readFileSync(`${EVENTS_PATH}${name}.gz`)))
+        const startBlock = cachedEvents.length
+          ? cachedEvents[cachedEvents.length - 1].blockNumber + 1
+          : deployedBlock
+        console.log(`\n${name}: cached=${cachedEvents.length}, sync from ${startBlock}`)
 
-      // And now sync
-      for (const data of instanceData) {
-        const denom = data[0]
-        const address = data[1]
+        let graphEvents = []
+        if (startBlock <= graphCoverageTo) {
+          graphEvents = await fetchGraphBackfill({
+            endpoint: graphEndpoint,
+            eventName,
+            currency: tokenSymbol,
+            amount: denom,
+            fromBlock: startBlock,
+            toBlock: graphCoverageTo,
+            onRetry: ({ attempt, waitMs, error }) => {
+              console.warn(`Graph retry ${attempt} after ${waitMs}ms: ${error}`)
+            },
+            onPage: ({ pages, rows, unique }) =>
+              console.log(`Graph ${name} page=${pages} rows=${rows} unique=${unique}`)
+          })
+        }
 
-        // Now load cached events
-        const cachedEvents = loadCachedEvents({
-          name: `${eventName.toLowerCase()}s_${netId}_${tokenSymbol}_${denom}.json`,
-          directory: EVENTS_PATH,
-          deployedBlock
+        const rpcStart = Math.max(startBlock, graphCoverageTo + 1)
+        const rpcEvents = await fetchRpcHead({
+          web3,
+          address,
+          eventName,
+          fromBlock: rpcStart,
+          toBlock: targetBlock,
+          parser
         })
+        const merged = isDeposit
+          ? mergeDeposits(cachedEvents, graphEvents, rpcEvents)
+          : mergeWithdrawals(cachedEvents, graphEvents, rpcEvents)
 
-        console.log('Update events for', denom, tokenSymbol.toUpperCase(), `${eventName.toLowerCase()}s`)
-        console.log('cachedEvents count - ', cachedEvents.events.length)
-        console.log('lastBlock - ', cachedEvents.lastBlock)
+        if (isDeposit) {
+          validateDeposits(merged)
+          const verified = await validateDepositsOnChain({
+            web3,
+            address,
+            events: merged,
+            blockNumber: targetBlock,
+            hashFunction
+          })
+          console.log(
+            `Validated ${name}: count=${merged.length}, nextIndex=${verified.nextIndex}, root=${verified.root}`
+          )
+        } else {
+          validateWithdrawals(merged)
+          await validateWithdrawalsOnChain({ web3, address, events: merged, blockNumber: targetBlock })
+          console.log(
+            `Validated ${name}: count=${merged.length}, unique nullifiers and on-chain sample spent`
+          )
+        }
 
-        let events = await getPastEvents({
-          type: eventName,
-          fromBlock: cachedEvents.lastBlock + 1,
-          netId: netId,
-          events: [],
-          contractAttrs: [ABI, address]
-        })
-
-        events = filter(cachedEvents.events.concat(events.map(parser)))
-
-        fs.writeFileSync(
-          `${EVENTS_PATH}${eventName.toLowerCase()}s_${netId}_${tokenSymbol}_${denom}.json`,
-          JSON.stringify(events, null, 2) + '\n'
-        )
+        const destination = `${OUTPUT_PATH}${name}`
+        await writeAtomically(destination, merged)
+        console.log(`Wrote ${destination}: +${merged.length - cachedEvents.length} events`)
       }
     }
   }
@@ -109,14 +303,14 @@ async function main(netId, chosenToken, chosenEvent) {
  */
 async function start() {
   const [, , , netId, tokenOrEvent, eventOrToken] = process.argv
-
-  const args = { ...parseArg(netId, tokenOrEvent), ...parseArg(netId, eventOrToken) }
-
   if (!enabledChains.includes(netId)) {
     throw new Error(`Supported chain ids ${enabledChains.join(', ')}`)
   }
-
+  const args = { ...parseArg(netId, tokenOrEvent), ...parseArg(netId, eventOrToken) }
   await main(netId, args.token, args.event)
 }
 
-start()
+start().catch((err) => {
+  console.error('Event cache refresh aborted without replacing the validated snapshot:', err.message)
+  process.exit(1)
+})
