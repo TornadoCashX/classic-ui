@@ -1,10 +1,13 @@
+import fs from 'fs'
+import zlib from 'zlib'
 import { uniqBy } from 'lodash'
 
-import networkConfig, { enabledChains } from '../networkConfig'
+import networkConfig, { releaseChains } from '../networkConfig'
 
 import { readEventCache } from './helpers/eventCache'
 
 const EVENTS_PATH = './static/events/'
+const TREES_PATH = './static/trees/'
 const EVENTS = ['Deposit', 'Withdrawal']
 
 function updateEncrypted(netId) {
@@ -73,13 +76,60 @@ function testCommon(type, cachedEvents) {
   }
 }
 
+function validateTrees(netId) {
+  const { tokens, nativeCurrency } = networkConfig[`netId${netId}`]
+  const contracts = tokens[nativeCurrency].instanceAddress
+  for (const instance of Object.keys(contracts)) {
+    const base = `deposits_${netId}_${nativeCurrency}_${instance}`
+    const deposits = readEventCache({
+      name: `${base}.json`,
+      directory: EVENTS_PATH,
+      deployedBlock: networkConfig[`netId${netId}`].deployedBlock,
+      allowMissing: false
+    }).events
+    for (const suffix of ['bloom', 'slice1', 'slice2', 'slice3', 'slice4']) {
+      const artifact = `${base}_${suffix}.json.gz`
+      const filePath = `${TREES_PATH}${artifact}`
+      if (!fs.existsSync(filePath)) {
+        // The library emits only non-empty slices. Bloom is present even for an
+        // empty pool; slice1+ are optional when that particular slice is empty.
+        if ((suffix === 'bloom' || suffix === 'slice1') && deposits.length > 0) {
+          throw new Error(`Missing tree artifact ${artifact}`)
+        }
+        if (suffix === 'bloom') throw new Error(`Missing tree artifact ${artifact}`)
+        continue
+      }
+      let data
+      try {
+        data = zlib.inflateSync(fs.readFileSync(filePath))
+      } catch (err) {
+        throw new Error(`Invalid tree gzip ${artifact}: ${err.message}`)
+      }
+      if (suffix !== 'bloom') {
+        let parsed
+        try {
+          parsed = JSON.parse(data.toString('utf8'))
+        } catch (err) {
+          throw new Error(`Invalid tree slice JSON ${artifact}: ${err.message}`)
+        }
+        if (!parsed || !Array.isArray(parsed.elements || parsed)) {
+          throw new Error(`Invalid tree slice structure ${artifact}`)
+        }
+      } else if (!data.length) {
+        throw new Error(`Empty bloom artifact ${artifact}`)
+      }
+    }
+  }
+}
+
 async function main() {
-  for (let i = 0; i < enabledChains.length; i++) {
-    const netId = enabledChains[i]
+  for (let i = 0; i < releaseChains.length; i++) {
+    const netId = releaseChains[i]
 
     updateEncrypted(netId)
 
     await updateCommon(netId)
+    validateTrees(netId)
   }
 }
 

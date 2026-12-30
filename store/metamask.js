@@ -1,11 +1,11 @@
 /* eslint-disable no-console */
-import BN from 'bignumber.js'
 import { hexToNumber, numberToHex } from 'web3-utils'
 import { SnackbarProgrammatic as Snackbar } from 'buefy'
 
 import { PROVIDERS } from '@/constants'
 import networkConfig from '@/networkConfig'
 import { getInjectedWalletRegistry } from '@/services/injectedWallets'
+import { buildWalletGasParams } from '@/utils/walletGasParams'
 
 const { toChecksumAddress } = require('web3-utils')
 
@@ -225,15 +225,7 @@ const actions = {
   ) {
     try {
       const { ethAccount, netId } = state
-      const gasParams = { ...rootGetters['fees/getGasPriceParams'] }
-      if (Number(netId) === 1 && gasParams.maxFeePerGas) {
-        // Mainnet: leave room for base fee growth, maxFeePerGas = 2 * baseFee + tip
-        const baseFee = BN(gasParams.maxFeePerGas).minus(gasParams.maxPriorityFeePerGas)
-        gasParams.maxFeePerGas = '0x' + baseFee.plus(gasParams.maxFeePerGas).toString(16)
-      } else if (Number(netId) === 1) {
-        // Mainnet without an EIP-1559 estimate: no legacy gasPrice, the wallet sets EIP-1559 fees itself
-        delete gasParams.gasPrice
-      }
+      const gasParams = buildWalletGasParams(rootGetters['fees/getGasPriceParams'], netId, eipDisable)
 
       const callParams = {
         method,
@@ -279,7 +271,8 @@ const actions = {
 
       return txHash
     } catch (err) {
-      if (err.message.includes('EIP-1559')) {
+      const message = String((err && err.message) || err)
+      if (!eipDisable && message.includes('EIP-1559')) {
         return await dispatch('sendTransaction', {
           method,
           params,

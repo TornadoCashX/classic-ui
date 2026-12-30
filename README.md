@@ -126,6 +126,31 @@ backup when a candidate is invalid or degraded; it does not contact every public
 provider in parallel. Freshness prefers the RPC HTTP `Date` header when present
 so a skewed local device clock does not automatically reject a healthy node.
 
+### Release RPC availability decision
+
+This static release deliberately accepts startup-only RPC selection and does not
+silently switch RPCs during an active fee quote or proof. The residual risk is
+availability, not proof correctness: if the selected public RPC fails after
+startup, gas/price refreshes can fail until the user retries or reloads. This was
+accepted for the static-release scope because no controlled production RPC
+endpoint or reverse proxy is provisioned in this repository. Before a later
+release, add a controlled primary RPC/proxy or operation-level Fees/Price
+failover with quote invalidation; do not add a global transparent Web3 provider
+without dedicated regression coverage.
+
+`releaseChains` identifies the seven networks with published static caches and
+strict release validation: Ethereum, Optimism, BSC, Gnosis, Polygon, Arbitrum
+and Avalanche. ETC and Sepolia remain selectable for live Graph operation but
+are outside the static release artifact validator.
+
+The release snapshots for those seven chains are refreshed through The Graph
+(`id_gt` cursor pages) plus the recent adaptive RPC head. Encrypted notes use
+the same Graph backfill plus adaptive RPC tail and resume from the maximum cached
+block. After validation, `yarn update:zip` inflates and checks all 84 event
+snapshots, seven encrypted-note snapshots and their non-empty tree slices/bloom
+artifacts. The current generated release caches are stored under `static/events`
+and `static/trees`.
+
 ### Example for Ethereum Mainnet:
 
 You may set in [`networkConfig.js`](./networkConfig.js) the `blockSyncInterval` (def: 10_000) to the maximum value allowed by your RPC provider. Command usage follows below.

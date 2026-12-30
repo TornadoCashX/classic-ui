@@ -51,15 +51,18 @@ function createTreeZip(netId) {
           const isInstanceFile = !fileName.includes('.gz') && fileName.includes(baseFilename)
 
           if (isInstanceFile) {
-            save(fileName)
+            if (!save(fileName)) throw new Error(`Failed to compress tree artifact ${fileName}`)
           }
         })
       }
     }
-  } catch {}
+  } catch (e) {
+    console.error(e.message)
+    throw e
+  }
 }
 
-async function createTree(netId) {
+function createTree(netId) {
   try {
     const config = networkConfig[`netId${netId}`]
     const { nativeCurrency, currencyName, deployedBlock } = config
@@ -85,6 +88,12 @@ async function createTree(netId) {
         })
 
         console.log('events', events.length)
+        if (events.length === 0) {
+          console.warn(
+            `Skipping empty native deposit tree for ${type}s_${netId}_${nativeCurrency}_${instance}`
+          )
+          continue
+        }
 
         const bloom = new BloomFilter(events.length) // to reduce the number of false positives
 
@@ -133,6 +142,7 @@ async function createTree(netId) {
     }
   } catch (e) {
     console.error(e.message)
+    throw e
   }
 }
 
@@ -155,4 +165,7 @@ async function main() {
   createTreeZip(chain)
 }
 
-main()
+main().catch((err) => {
+  console.error('Tree rebuild failed:', err.message)
+  process.exitCode = 1
+})

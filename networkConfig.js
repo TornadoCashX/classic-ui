@@ -1,5 +1,9 @@
 export const blockSyncInterval = 10000
 export const enabledChains = ['1', '10', '56', '61', '100', '137', '42161', '43114', '11155111']
+// Chains with published static event, encrypted-note and tree caches. ETC and
+// Sepolia remain selectable for live Graph operation but do not ship static
+// snapshots, so they are excluded from the strict release artifact validator.
+export const releaseChains = ['1', '10', '56', '100', '137', '42161', '43114']
 export default {
   netId1: {
     rpcCallRetryAttempt: 15,

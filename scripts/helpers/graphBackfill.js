@@ -108,6 +108,16 @@ const WITHDRAWALS_QUERY = `
 
 const META_QUERY = `query { _meta { block { number } } }`
 
+const ENCRYPTED_QUERY = `
+  query getEncryptedNotes($first: Int!, $fromBlock: Int!, $toBlock: Int!, $afterId: ID!) {
+    encryptedNotes(first: $first, orderBy: id, orderDirection: asc, where: {
+      blockNumber_gte: $fromBlock,
+      blockNumber_lte: $toBlock,
+      id_gt: $afterId
+    }) { id blockNumber transactionHash encryptedNote }
+  }
+`
+
 export async function getGraphBlock({ endpoint, fetchImpl = nodeFetch, onRetry }) {
   const data = await graphRequest({ endpoint, query: META_QUERY, fetchImpl, onRetry })
   const block = Number(data && data._meta && data._meta.block && data._meta.block.number)
@@ -136,8 +146,9 @@ export async function fetchGraphBackfill({
 }) {
   if (fromBlock > toBlock) return []
   const isDeposit = eventName === 'Deposit'
-  const query = isDeposit ? DEPOSITS_QUERY : WITHDRAWALS_QUERY
-  const field = isDeposit ? 'deposits' : 'withdrawals'
+  const isEncrypted = eventName === 'EncryptedNote'
+  const query = isDeposit ? DEPOSITS_QUERY : isEncrypted ? ENCRYPTED_QUERY : WITHDRAWALS_QUERY
+  const field = isDeposit ? 'deposits' : isEncrypted ? 'encryptedNotes' : 'withdrawals'
   const records = new Map()
   let afterId = ''
   let pages = 0
@@ -159,7 +170,13 @@ export async function fetchGraphBackfill({
     let added = 0
 
     for (const row of rows) {
-      const event = isDeposit
+      const event = isEncrypted
+        ? {
+            txHash: row.transactionHash,
+            blockNumber: Number(row.blockNumber),
+            encryptedNote: row.encryptedNote
+          }
+        : isDeposit
         ? {
             timestamp: Number(row.timestamp),
             commitment: row.commitment,
@@ -175,7 +192,9 @@ export async function fetchGraphBackfill({
             blockNumber: Number(row.blockNumber),
             transactionHash: row.transactionHash
           }
-      const key = isDeposit
+      const key = isEncrypted
+        ? `id:${row.id}`
+        : isDeposit
         ? `index:${event.leafIndex}`
         : `nullifier:${String(event.nullifierHash).toLowerCase()}`
       if (!records.has(key)) {

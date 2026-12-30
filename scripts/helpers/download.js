@@ -35,7 +35,14 @@ export function loadCachedEvents({ name, directory, deployedBlock }) {
   }
 }
 
-export async function getPastEvents({ type, fromBlock, netId, events, contractAttrs }) {
+export async function getPastEvents({
+  type,
+  fromBlock,
+  toBlock: requestedToBlock,
+  netId,
+  events,
+  contractAttrs
+}) {
   let [{ url: rpcUrl }] = Object.values(networkConfig[`netId${netId}`].rpcUrls)
   rpcUrl = process.env.UPDATE_RPC_URL || process.env.CUSTOM_RPC_URL || rpcUrl
 
@@ -43,9 +50,12 @@ export async function getPastEvents({ type, fromBlock, netId, events, contractAt
   const web3 = new Web3(provider)
   const contract = new web3.eth.Contract(...contractAttrs)
 
-  const currentBlockNumber = await web3.eth.getBlockNumber()
-  // PoS networks index blocks too fast, so a buffer is needed
-  const toBlock = currentBlockNumber - 3
+  let toBlock = requestedToBlock
+  if (typeof toBlock === 'undefined') {
+    const currentBlockNumber = await web3.eth.getBlockNumber()
+    // PoS networks index blocks too fast, so a buffer is needed.
+    toBlock = currentBlockNumber - 3
+  }
   if (fromBlock > toBlock) return events || []
 
   console.log(`Fetching ${type}, chainId - ${netId}, blocks ${fromBlock}-${toBlock}`)

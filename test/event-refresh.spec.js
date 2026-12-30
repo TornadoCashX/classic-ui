@@ -212,4 +212,41 @@ describe('The Graph historical backfill', () => {
       })
     ).rejects.toThrow('Graph error: indexing error')
   })
+
+  test('maps encrypted-note Graph entities using immutable ids', async () => {
+    const fetchImpl = jest.fn(async (_url, options) => {
+      const body = JSON.parse(options.body)
+      return {
+        ok: true,
+        json: async () => ({
+          data: {
+            encryptedNotes:
+              body.variables.afterId === ''
+                ? [
+                    {
+                      id: 'note-a',
+                      blockNumber: '150',
+                      transactionHash: '0x' + '12'.repeat(32),
+                      encryptedNote: '0xcipher'
+                    }
+                  ]
+                : []
+          }
+        })
+      }
+    })
+    const result = await fetchGraphBackfill({
+      endpoint,
+      eventName: 'EncryptedNote',
+      fromBlock: 150,
+      toBlock: 160,
+      pageSize: 1,
+      fetchImpl
+    })
+    expect(fetchImpl.mock.calls.map(([, options]) => JSON.parse(options.body).variables.afterId)).toEqual([
+      '',
+      'note-a'
+    ])
+    expect(result).toEqual([{ txHash: '0x' + '12'.repeat(32), blockNumber: 150, encryptedNote: '0xcipher' }])
+  })
 })

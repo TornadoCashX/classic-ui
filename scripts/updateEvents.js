@@ -64,7 +64,7 @@ function assertEventIdentity(existing, incoming) {
 }
 
 function validateDeposits(events) {
-  if (!Array.isArray(events) || events.length === 0) throw new Error('Deposit validation: empty event set')
+  if (!Array.isArray(events)) throw new Error('Deposit validation: invalid event set')
   let previousBlock = -1
   events.forEach((event, index) => {
     if (event.leafIndex !== index) {
@@ -84,7 +84,8 @@ function validateDeposits(events) {
 }
 
 function validateWithdrawals(events) {
-  if (!Array.isArray(events) || events.length === 0) throw new Error('Withdrawal validation: empty event set')
+  if (!Array.isArray(events)) throw new Error('Withdrawal validation: invalid event set')
+  if (events.length === 0) return
   const seen = new Set()
   let previousBlock = -1
   for (const event of events) {
@@ -184,6 +185,7 @@ async function validateDepositsOnChain({ web3, address, events, blockNumber, has
 }
 
 async function validateWithdrawalsOnChain({ web3, address, events, blockNumber }) {
+  if (events.length === 0) return
   const contract = new web3.eth.Contract(ABI, address)
   // Graph supplies historical events; verify a deterministic sample directly
   // against the contract at the snapshot block in addition to structural checks.
