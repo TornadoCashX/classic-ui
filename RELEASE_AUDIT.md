@@ -72,7 +72,7 @@ This document lists the problems fixed on branch `fix/relayer-fee-consistency` a
 - Sidechains accept stable `5.x` versions and the exact verified prerelease `5.0.0-beta.12`.
 - Arbitrary prereleases and incompatible major versions are rejected.
 
-The mainnet `4.1.6` and `4.1.7` exclusions are intentional; their rationale is described in section 12.
+The mainnet `4.1.6` and `4.1.7` exclusions are intentional; their rationale is described in section 13.
 
 ## 7. Reward account binding was inconsistent
 
@@ -136,11 +136,42 @@ The wallet buttons were also simplified so only the real EIP-6963 icon is render
 - A notice appears only for a returning browser when the deployed version changes.
 - Debug or missing versions and unavailable local storage fail silently.
 
-## 12. Why mainnet relayers `4.1.6` and `4.1.7` are blocked
+## 12. The static event-cache updater could silently keep incomplete and stale data
+
+**Problem:** Published `static/events/*.json.gz` files are point-in-time snapshots. The old `scripts/updateEvents.js` refreshed them with a single legacy RPC path: fixed 10,000-block `eth_getLogs` ranges through the first configured RPC. Public providers rejected requests with `request exceeds the allowed range or size` or a block-range server limit. The helper caught each error, logged it, did not retry a smaller range, and still allowed the caller to write the merged cache. That could leave missing deposits or withdrawals, stale snapshots, incorrect leaf-index continuity, or a Merkle tree that did not match mainnet. The browser runtime has Graph and RPC delta logic, but that does not repair an incomplete offline snapshot before publication.
+
+**Fix:** The event refresh was changed to **The Graph historical backfill + adaptive RPC head + on-chain validation + atomic replacement**.
+
+- Added `scripts/helpers/graphBackfill.js`.
+  - Calls The Graph directly from Node with native `fetch`; it does not depend on browser storage or the frontend Apollo client.
+  - Reads `_meta.block.number` to determine the indexed height.
+  - Backfills deposits and withdrawals with `blockNumber_gte` and `blockNumber_lte`.
+  - Paginates with immutable entity IDs through ordered `id_gt` cursors instead of `skip` or overlapping block-number pages.
+  - Checks HTTP and GraphQL errors, retries transient failures with exponential backoff, and throws on failure instead of returning partial pages.
+  - Supports `GRAPH_API_KEY` for the gateway key.
+- Added `scripts/helpers/eventRanges.js` for the recent RPC tail.
+  - The last 10 blocks are reserved for RPC by default through `UPDATE_RPC_TAIL_BLOCKS`; they do not rely solely on Graph's indexing edge.
+  - Each initial RPC request covers at most 10,000 blocks.
+  - Errors indicating a range or response-size limit recursively split the inclusive range in half.
+  - Rate-limit and transient errors retry the same range with exponential backoff.
+  - A single block that still cannot be fetched is fatal; the updater no longer skips a failed chunk.
+- Reworked `scripts/updateEvents.js`.
+  - Merges the existing snapshot, Graph historical events, and RPC-tail events.
+  - Deduplicates deposits by `leafIndex` and withdrawals by `nullifierHash`; conflicting duplicates abort the update.
+  - Deposit validation requires `leafIndex` to be continuous from zero, valid commitments and transaction hashes, and monotonic block numbers.
+  - Withdrawal validation requires unique nullifiers, valid recipients and transaction hashes, and monotonic block numbers.
+  - On-chain deposit validation calls `nextIndex()` and `getLastRoot()` at the fixed target snapshot block. The merged event count must equal `nextIndex`, and the locally rebuilt MiMC Merkle root must equal the contract's last root.
+  - On-chain withdrawal validation checks a deterministic sample of merged nullifiers with `isSpent(bytes32)` in addition to the complete uniqueness/structure checks.
+  - Output is written to a temporary file and renamed atomically only after all validations pass. Any Graph, RPC, continuity, count, or root failure exits non-zero and leaves the existing cache untouched.
+  - `UPDATE_RPC_URL` selects a dedicated or archival RPC for the refresh without editing `networkConfig.js`. `UPDATE_EVENTS_OUTPUT_DIR` allows a local dry run without replacing tracked caches. `scripts/helpers/download.js` also respects the RPC override for the separate encrypted-note updater.
+
+The refresh remains a separate pre-build step. After a successful event refresh, the existing sequence still applies: refresh encrypted notes when needed, rebuild trees with `yarn update:tree`, recompress with `yarn update:zip`, generate the static build, validate it, and publish a new CID. The event updater does not silently reuse an old validated file after a failure.
+
+## 13. Why mainnet relayers `4.1.6` and `4.1.7` are blocked
 
 The exclusion of `4.1.6` and `4.1.7` is a deliberate compatibility policy, not an accidental version-check omission. Both can reject quotes from the new UI, but they do so for different reasons.
 
-### 12.1 Different gas and priority-fee policy
+### 13.1 Different gas and priority-fee policy
 
 - The updated mainnet frontend targets the Glamsterdam-era gas model and uses a `0.05 gwei` priority-fee floor. A higher RPC suggestion is still followed.
 - `4.1.6` uses the older mainnet fee policy with a `3 gwei` tip floor and older gas assumptions. The upgrade proposal records that `4.1.6` relayers reject quotes from the new UI.
@@ -148,13 +179,13 @@ The exclusion of `4.1.6` and `4.1.7` is a deliberate compatibility policy, not a
 
 Keeping these behaviors would require the client to maintain version-specific fee calculations, tip floors, gas defaults, and proof-time pricing. A quote computed for one policy may be too low for a node following another policy, or may overpay under the new model. Supporting both would therefore expand the client's compatibility branches and still leave a risk of fee rejection or inconsistent refunds.
 
-### 12.2 Accepting `4.1.6` or `4.1.7` creates a harmful incentive
+### 13.2 Accepting `4.1.6` or `4.1.7` creates a harmful incentive
 
 If the frontend continued to select `4.1.6` or `4.1.7` alongside newer relayers, operators could remain on the higher-tip policies of `3 gwei` or `0.3 gwei`. Old nodes paying a higher priority fee are more attractive to block builders, so they can win withdrawals against relayers that migrated to the new `0.05 gwei` policy. Relayers would then rationally stay on or revert to an older version.
 
 The frontend therefore refuses both versions instead of feeding that adverse selection. Migration requires the client admission policy and the relayer fleet to move forward together.
 
-### 12.3 Scope of the exclusion
+### 13.3 Scope of the exclusion
 
 - Mainnet accepts stable versions from `4.1.8` onward; `4.1.6`, `4.1.7`, older versions, and prereleases are rejected.
 - `4.1.8` and `4.1.9` align the mainnet tip floor with the new UI at `0.05 gwei`.
