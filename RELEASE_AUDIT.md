@@ -72,7 +72,7 @@ This document lists the problems fixed on branch `fix/relayer-fee-consistency` a
 - Sidechains accept stable `5.x` versions and the exact verified prerelease `5.0.0-beta.12`.
 - Arbitrary prereleases and incompatible major versions are rejected.
 
-The mainnet `4.1.6` and `4.1.7` exclusions are intentional; their rationale is described in section 13.
+The mainnet `4.1.6` and `4.1.7` exclusions are intentional; their rationale is described in section 14.
 
 ## 7. Reward account binding was inconsistent
 
@@ -167,11 +167,34 @@ The wallet buttons were also simplified so only the real EIP-6963 icon is render
 
 The refresh remains a separate pre-build step. After a successful event refresh, the existing sequence still applies: refresh encrypted notes when needed, rebuild trees with `yarn update:tree`, recompress with `yarn update:zip`, generate the static build, validate it, and publish a new CID. The event updater does not silently reuse an old validated file after a failure.
 
-## 13. Why mainnet relayers `4.1.6` and `4.1.7` are blocked
+## 13. Mainnet RPC startup selection accepted unreachable or unsuitable endpoints
+
+**Problem:** Mainnet configured eight public RPC candidates and selected the first one for which `eth_getChainId` succeeded. That did not establish a fresh synced block, working contract calls or EIP-1559 fee support. Candidates also change availability, rate limits and CORS policy over time. Replacing a failed user-selected custom RPC with a predefined public endpoint could silently violate the user's RPC/privacy choice.
+
+**Fix (phase one, startup only):**
+
+- Added `utils/rpcHealth.js`.
+  - Sends bounded JSON-RPC probes with a 2.5 second deadline per request and structured timeout/HTTP/JSON-RPC errors.
+  - Checks `eth_chainId`, latest block number/timestamp/base fee, a read-only `eth_call`, `eth_feeHistory` for one recent block at P50, `eth_maxPriorityFeePerGas` and `eth_gasPrice`.
+  - Requires the expected chain, a fresh non-future block, successful `eth_call` and valid `eth_feeHistory` base fees. Missing optional `maxPriority` or `gasPrice` marks the node `degraded` rather than rejecting it.
+  - Returns measured capability observations and latency. Unmeasured `getLogs` and archive-state capabilities are explicitly `null`, not false; no claim is made about maximum log range.
+  - Does not poll in the background, route individual requests or retry fee/price calculations on another endpoint.
+- Updated mainnet defaults in `networkConfig.js`.
+  - Keeps four candidates that were probed live at implementation time: PublicNode, dRPC, SentioRPC and Pocket. PublicNode is the initial preferred candidate.
+  - Removed the duplicate MEV Blocker entries and endpoints that failed the probe (bad gateway, HTTP 410, HTTP 429 or dead DNS) from the default list.
+  - Adds mainnet `rpcHealth` thresholds (`timeoutMs`, `maxBlockAgeMs`). This is a point-in-time operational choice, not a guarantee of future availability or privacy.
+- Updated `store/settings.js`.
+  - Mainnet checks use the new health observations. When the saved predefined endpoint fails, configured candidates are probed and ranked healthy → degraded → invalid while retaining configured order and preferring a healthy primary.
+  - Records RPC provenance (`default` or `custom`). A failed custom RPC throws the existing RPC-down error and does not fall through to predefined candidates or overwrite the saved choice. A custom RPC missing only optional fee methods remains usable as degraded.
+  - Sidechain selection retains its existing `Web3.getChainId` path in this phase.
+
+This is intentionally not the full Capability-aware RPC Pool. Once a startup choice succeeds it remains fixed; a runtime failure does not auto-switch. Fees/price actions, quote/proof lifecycle, Web3 provider and relayer submission are unchanged. Full runtime failover and capability routing remain separate future work.
+
+## 14. Why mainnet relayers `4.1.6` and `4.1.7` are blocked
 
 The exclusion of `4.1.6` and `4.1.7` is a deliberate compatibility policy, not an accidental version-check omission. Both can reject quotes from the new UI, but they do so for different reasons.
 
-### 13.1 Different gas and priority-fee policy
+### 14.1 Different gas and priority-fee policy
 
 - The updated mainnet frontend targets the Glamsterdam-era gas model and uses a `0.05 gwei` priority-fee floor. A higher RPC suggestion is still followed.
 - `4.1.6` uses the older mainnet fee policy with a `3 gwei` tip floor and older gas assumptions. The upgrade proposal records that `4.1.6` relayers reject quotes from the new UI.
@@ -179,13 +202,13 @@ The exclusion of `4.1.6` and `4.1.7` is a deliberate compatibility policy, not a
 
 Keeping these behaviors would require the client to maintain version-specific fee calculations, tip floors, gas defaults, and proof-time pricing. A quote computed for one policy may be too low for a node following another policy, or may overpay under the new model. Supporting both would therefore expand the client's compatibility branches and still leave a risk of fee rejection or inconsistent refunds.
 
-### 13.2 Accepting `4.1.6` or `4.1.7` creates a harmful incentive
+### 14.2 Accepting `4.1.6` or `4.1.7` creates a harmful incentive
 
 If the frontend continued to select `4.1.6` or `4.1.7` alongside newer relayers, operators could remain on the higher-tip policies of `3 gwei` or `0.3 gwei`. Old nodes paying a higher priority fee are more attractive to block builders, so they can win withdrawals against relayers that migrated to the new `0.05 gwei` policy. Relayers would then rationally stay on or revert to an older version.
 
 The frontend therefore refuses both versions instead of feeding that adverse selection. Migration requires the client admission policy and the relayer fleet to move forward together.
 
-### 13.3 Scope of the exclusion
+### 14.3 Scope of the exclusion
 
 - Mainnet accepts stable versions from `4.1.8` onward; `4.1.6`, `4.1.7`, older versions, and prereleases are rejected.
 - `4.1.8` and `4.1.9` align the mainnet tip floor with the new UI at `0.05 gwei`.

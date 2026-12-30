@@ -21,6 +21,26 @@ To start a development build (e.g. with logging and file watching) run `yarn dev
 - Make sure you set `PINATA_API_KEY` and `PINATA_SECRET_API_KEY` environment variables in `.env`
 - To deploy a production build run `yarn deploy-ipfs`.
 
+## Mainnet RPC startup health
+
+`utils/rpcHealth.js` performs startup-only checks for the mainnet RPC configured in
+`networkConfig.js`: `eth_chainId`, latest block timestamp, `eth_call` on a known
+pool view, `eth_feeHistory`, `eth_maxPriorityFeePerGas` and `eth_gasPrice`. Each
+request has a 2.5 second timeout. A fresh block and successful `eth_call` and
+`eth_feeHistory` are required; missing optional fee methods marks the candidate
+as `degraded`.
+
+Healthy candidates are preferred over degraded ones in configured order. The
+chosen URL stays fixed until the next startup or network check. This is not a
+background RPC pool and does not retry individual gas or price requests on
+another endpoint. `getLogs` and `archiveState` are reported as `null` because
+they are not measured by the startup check.
+
+A user-selected custom RPC is never silently replaced by a predefined candidate:
+if it fails, the UI keeps that choice and reports that the RPC is down. RPC
+candidates should be re-probed operationally before release; their listing is
+not a guarantee of third-party availability or privacy.
+
 ## Architecture
 
 For detailed explanation on how things work, checkout [Nuxt.js docs](https://nuxtjs.org).

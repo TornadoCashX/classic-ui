@@ -20,38 +20,28 @@ export default {
     emptyElement: '21663839004416932945382355908790599225266501822907911457504978515578255421292',
     networkName: 'Ethereum Mainnet',
     deployedBlock: 9116966,
+    // Startup-only checks. These candidates were probed for mainnet chain id,
+    // fresh blocks, feeHistory and browser CORS; see utils/rpcHealth.js.
+    rpcHealth: {
+      timeoutMs: 2500,
+      maxBlockAgeMs: 180000
+    },
     rpcUrls: {
-      pocket: {
-        name: 'Pocket',
-        url: 'https://eth.api.pocket.network'
+      publicNode: {
+        name: 'PublicNode',
+        url: 'https://ethereum-rpc.publicnode.com'
       },
-      mevblocker: {
-        name: 'Mevblocker',
-        url: 'https://rpc.mevblocker.io'
-      },
-      mevblockerFullprivacy: {
-        name: 'Mevblocker FullPrivacy',
-        url: 'https://rpc.mevblocker.io/fullprivacy'
-      },
-      torndaoRPC: {
-        name: 'Torndao RPC',
-        url: 'https://torndao.com/ethrpc'
+      drpc: {
+        name: 'dRPC',
+        url: 'https://eth.drpc.org'
       },
       sentioRPC: {
         name: 'SentioRPC',
         url: 'https://rpc.sentio.xyz/mainnet'
       },
-      lavaRPC: {
-        name: 'LavaRPC',
-        url: 'https://eth1.lava.build'
-      },
-      blastRPC: {
-        name: 'BlastRPC',
-        url: 'https://eth-mainnet.public.blastapi.io'
-      },
-      xrpc: {
-        name: 'Xrpc',
-        url: 'https://0xrpc.io/eth'
+      pocket: {
+        name: 'Pocket',
+        url: 'https://eth.api.pocket.network'
       }
     },
     multicall: '0xeefba1e63905ef1d7acba5a8513c70307c1ce441',

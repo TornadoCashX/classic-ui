@@ -2,12 +2,13 @@
 import Web3 from 'web3'
 
 import networkConfig from '@/networkConfig'
+import { checkMainnetRpcHealth, rankRpcCandidates } from '@/utils/rpcHealth'
 
 const getFirstRpcs = (acc, [netId, { rpcUrls }]) => {
   const [rpc] = Object.values(rpcUrls)
 
   acc[netId] = {
-    rpc
+    rpc: { ...rpc, source: 'default' }
   }
 
   return acc
@@ -37,8 +38,12 @@ export const getters = {
 }
 
 export const mutations = {
-  SAVE_RPC(state, { netId, name, url }) {
-    this._vm.$set(state[`netId${netId}`], 'rpc', { name, url })
+  SAVE_RPC(state, { netId, name, url, source }) {
+    this._vm.$set(state[`netId${netId}`], 'rpc', {
+      name,
+      url,
+      source: source || (name === 'custom' ? 'custom' : 'default')
+    })
   },
   DISABLE_NOTIFICATION(state, { key }) {
     this._vm.$set(state, 'isActiveNotification', { ...state.isActiveNotification, [key]: false })
@@ -58,39 +63,80 @@ export const actions = {
   },
   async preselectRpc({ getters, commit, dispatch }, { netId, isEthRpc = false }) {
     const savedRpc = getters.getRpc(netId)
-    const { isValid } = await dispatch('checkRpc', { ...savedRpc, netId, isEthRpc })
+    const isCustom = savedRpc.source === 'custom' || savedRpc.name === 'custom'
+    const savedHealth = await dispatch('checkRpc', { ...savedRpc, netId, isEthRpc, isCustom })
 
-    if (isValid) {
-      return
+    if (savedHealth.isValid) {
+      if (isCustom && savedRpc.source !== 'custom') {
+        commit('SAVE_RPC', { ...savedRpc, netId, source: 'custom' })
+      }
+      return savedHealth
+    }
+
+    // A custom endpoint is an explicit user/privacy choice. Never replace it
+    // with a predefined candidate behind the user's back.
+    if (isCustom) {
+      throw new Error(savedHealth.error || this.app.i18n.t('rpcIsDown'))
     }
 
     const { rpcUrls } = networkConfig[`netId${netId}`]
+    const entries = Object.entries(rpcUrls)
+    const results = await Promise.all(
+      entries.map(([id, { name, url }]) =>
+        dispatch('checkRpc', { id, name, url, netId, isEthRpc, isCustom: false }).then((health) => ({
+          ...health,
+          name,
+          url
+        }))
+      )
+    )
+    results
+      .filter((result) => !result.isValid)
+      .forEach((result) => console.error('preselectRpc', result.url, result.error))
 
-    for (const [, { name, url }] of Object.entries(rpcUrls)) {
-      const { isValid, error } = await dispatch('checkRpc', { url, netId, isEthRpc })
-      if (isValid) {
-        commit('SAVE_RPC', { netId, name, url })
-        return
-      } else {
-        console.error('preselectRpc', url, error)
-      }
+    const [best] = rankRpcCandidates(results)
+    if (best && best.isValid) {
+      commit('SAVE_RPC', { netId, name: best.name, url: best.url })
+      return best
     }
     throw new Error(this.app.i18n.t('rpcSelectError'))
   },
-  async checkRpc(_, { url, netId, isEthRpc = false }) {
+  async checkRpc(_, { id = 'rpc', url, netId, isEthRpc = false }) {
+    if (Number(netId) === 1) {
+      if (!url) {
+        return { id, url, isValid: false, quality: 'invalid', error: this.app.i18n.t('rpcIsDown') }
+      }
+      const health = await checkMainnetRpcHealth(url, {
+        id,
+        ...(networkConfig.netId1.rpcHealth || {})
+      })
+      if (health.isValid) return { ...health, isValid: true, error: null }
+      const error =
+        health.error === 'wrong-chain'
+          ? this.app.i18n.t('thisRpcIsForDifferentNetwork')
+          : this.app.i18n.t('rpcIsDown')
+      return { ...health, isValid: false, error }
+    }
+
     try {
       const web3 = new Web3(url)
       const chainId = await web3.eth.getChainId()
       const isCurrent = Number(chainId) === Number(netId)
 
       if (isEthRpc || isCurrent) {
-        return { isValid: true }
+        return { id, url, isValid: true, quality: 'healthy', error: null }
       } else {
-        return { isValid: false, error: this.app.i18n.t('thisRpcIsForDifferentNetwork') }
+        return {
+          id,
+          url,
+          isValid: false,
+          quality: 'invalid',
+          error: this.app.i18n.t('thisRpcIsForDifferentNetwork')
+        }
       }
     } catch (e) {
       console.error('checkRpc', e)
-      return { isValid: false, error: this.app.i18n.t('rpcIsDown') }
+      return { id, url, isValid: false, quality: 'invalid', error: this.app.i18n.t('rpcIsDown') }
     }
   }
 }
