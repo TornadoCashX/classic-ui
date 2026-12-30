@@ -66,6 +66,10 @@ const VALID_RELAYERS_TTL_MS = 60 * 1000 // 1-minute cache
 const VALIDATION_CHUNK_SIZE = 20
 // Sentio and several other public RPCs reject eth_call gas above 10M.
 const VALIDATION_GAS_LIMIT = 10000000
+// Errors that describe a node-wide transport/rate-limit failure. Splitting a
+// failed aggregate into 2n-1 single calls cannot fix these and would amplify
+// traffic or stall relayer discovery.
+const RPC_UNAVAILABLE_ERROR = /rate.?limit|too many requests|status code 429|\b429\b|timeout|timed out|connection (?:not open|refused|reset|error)|econn|enotfound|eai_again|socket hang up|network\s*error|failed to fetch|fetch failed|bad gateway|service unavailable|temporarily unavailable|gateway timeout|invalid json rpc response|header not found|missing trie node/i
 
 class RelayerRegister {
   constructor(provider) {
@@ -242,21 +246,38 @@ class RelayerRegister {
       const results = await this.multicall3.methods.aggregate3(chunkCalls).call({ gas: VALIDATION_GAS_LIMIT })
       return { results, complete: true }
     } catch (err) {
+      const message = String((err && err.message) || err)
+      if (RPC_UNAVAILABLE_ERROR.test(message)) {
+        console.error(`Multicall3 RPC unavailable: ${message}`)
+        return {
+          results: new Array(chunkCalls.length).fill(null),
+          complete: false,
+          fatal: true
+        }
+      }
       if (chunkCalls.length === 1) {
-        console.error(`Multicall3 single relayer call failed: ${err.message}`)
+        console.error(`Multicall3 single relayer call failed: ${message}`)
         return { results: [null], complete: false }
       }
 
-      console.warn(`Multicall3 batch of ${chunkCalls.length} failed (${err.message}), splitting...`)
+      console.warn(`Multicall3 batch of ${chunkCalls.length} failed (${message}), splitting...`)
       const mid = Math.ceil(chunkCalls.length / 2)
       const left = await this.callMulticallChunk(chunkCalls.slice(0, mid))
+      if (left.fatal) {
+        return {
+          results: [...left.results, ...new Array(chunkCalls.length - mid).fill(null)],
+          complete: false,
+          fatal: true
+        }
+      }
       // A rejected aggregate may contain one unavailable relayer rather than
       // a dead RPC. Always probe the right siblings and later chunks so a
       // poison entry at the start or middle cannot hide healthy relayers.
       const right = await this.callMulticallChunk(chunkCalls.slice(mid))
       return {
         results: [...left.results, ...right.results],
-        complete: left.complete && right.complete
+        complete: left.complete && right.complete,
+        fatal: Boolean(right.fatal)
       }
     }
   }
@@ -275,7 +296,7 @@ class RelayerRegister {
     let allComplete = true
     for (let i = 0; i < calls.length; i += VALIDATION_CHUNK_SIZE) {
       const chunkCalls = calls.slice(i, i + VALIDATION_CHUNK_SIZE)
-      const { results: multicallResults, complete } = await this.callMulticallChunk(chunkCalls)
+      const { results: multicallResults, complete, fatal } = await this.callMulticallChunk(chunkCalls)
       if (!complete) allComplete = false
 
       multicallResults.forEach((entry, idx) => {
@@ -301,6 +322,11 @@ class RelayerRegister {
           console.warn(`Relayer call failed (allowFailure): ${relayers[globalIndex].ensName}`)
         }
       })
+
+      if (fatal) {
+        console.error('Relayer validation aborted: RPC transport is unavailable')
+        break
+      }
     }
 
     const validRelayers = allRelayersData.reduce((acc, curr, index) => {

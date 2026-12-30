@@ -229,10 +229,15 @@ describe('proof fee snapshot isolation', () => {
   })
 
   test('changing the relayer removes cached proofs so they cannot be sent to the new endpoint', () => {
-    const state = { notes: { a: { proof: '0xa' }, b: { proof: '0xb' } } }
+    const state = {
+      notes: {
+        relayerProof: { proof: '0xa', binding: { relayerAddress: NEW_RELAYER } },
+        walletProof: { proof: '0xb', args: [] }
+      }
+    }
     const vm = { $delete: (object, key) => delete object[key] }
     applicationModule.mutations.INVALIDATE_RELAYER_PROOFS.call({ _vm: vm }, state)
-    expect(state.notes).toEqual({})
+    expect(state.notes).toEqual({ walletProof: { proof: '0xb', args: [] } })
   })
 
   test.each([
@@ -491,6 +496,18 @@ describe('fees quote construction', () => {
     )
   })
 
+  test('rejects an expected-note mismatch before calling the gas or fee oracle', async () => {
+    const { context, oracle } = createQuoteContext()
+    await expect(
+      feeActions.buildWithdrawalQuote(context, {
+        tx: {},
+        expected: { netId: 1, currency: 'dai', amount: 100 }
+      })
+    ).rejects.toThrow('Selected withdrawal changed')
+    expect(oracle.getGas).not.toHaveBeenCalled()
+    expect(oracle.calculateWithdrawalFeeViaRelayer).not.toHaveBeenCalled()
+  })
+
   test('preview action updates display cache but still returns the fresh quote', async () => {
     const quote = Object.freeze({
       relayerAddress: NEW_RELAYER,
@@ -578,6 +595,17 @@ describe('network-switch withdrawal selection', () => {
       { commit, state: { withdrawNote: 'tornado-dai-100-56-deadbeef' } },
       { netId: 1 }
     )
+    expect(commit).toHaveBeenCalledWith('SET_SELECTED_STATISTIC', { currency: 'eth', amount: 0.1 })
+  })
+
+  test('does not treat inherited object properties as configured note tokens', () => {
+    const commit = jest.fn()
+    expect(() =>
+      applicationActions.setNativeCurrency(
+        { commit, state: { withdrawNote: 'tornado-constructor-0.1-1-deadbeef' } },
+        { netId: 1 }
+      )
+    ).not.toThrow()
     expect(commit).toHaveBeenCalledWith('SET_SELECTED_STATISTIC', { currency: 'eth', amount: 0.1 })
   })
 })

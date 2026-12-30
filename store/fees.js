@@ -153,12 +153,12 @@ export const actions = {
   // The only public entry point for producing a quote. A new request
   // immediately invalidates the previous quote; failures leave no usable
   // quote behind, and superseded requests can neither commit nor clear state.
-  async requestWithdrawalQuote({ state, commit, dispatch, rootState, rootGetters }, { tx } = {}) {
+  async requestWithdrawalQuote({ state, commit, dispatch, rootState, rootGetters }, { tx, expected } = {}) {
     const generation = state.quoteGeneration + 1
     commit('SET_WITHDRAWAL_QUOTE_REQUEST', { generation })
 
     try {
-      const quote = await dispatch('buildWithdrawalQuote', { tx })
+      const quote = await dispatch('buildWithdrawalQuote', { tx, expected })
       if (generation !== state.quoteGeneration) return null
       commit('SET_WITHDRAWAL_QUOTE_SUCCESS', quote)
       if (quote.currency !== rootGetters['metamask/nativeCurrency']) {

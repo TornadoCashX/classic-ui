@@ -92,7 +92,9 @@ const mutations = {
     this._vm.$delete(state.notes, note)
   },
   INVALIDATE_RELAYER_PROOFS(state) {
-    Object.keys(state.notes).forEach((note) => this._vm.$delete(state.notes, note))
+    Object.keys(state.notes).forEach((note) => {
+      if (state.notes[note] && state.notes[note].binding) this._vm.$delete(state.notes, note)
+    })
   },
   SAVE_LAST_INDEX(state, { nextDepositIndex, anonymitySet, currency, amount }) {
     const currentState = state.statistic[currency][amount]
@@ -987,7 +989,9 @@ const actions = {
     // the native token's default instance. Restore the note's own selection
     // when it belongs to the network being entered.
     const [, noteCurrency, noteAmount, noteNetId] = String(state.withdrawNote || '').split('-')
-    const noteToken = noteCurrency && config.tokens[noteCurrency]
+    const hasNoteToken =
+      typeof noteCurrency === 'string' && Object.prototype.hasOwnProperty.call(config.tokens, noteCurrency)
+    const noteToken = hasNoteToken ? config.tokens[noteCurrency] : null
     if (
       Number(noteNetId) === Number(netId) &&
       noteToken &&

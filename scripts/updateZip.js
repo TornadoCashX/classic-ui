@@ -2,7 +2,8 @@ import { uniqBy } from 'lodash'
 
 import networkConfig, { enabledChains } from '../networkConfig'
 
-import { loadCachedEvents, save } from './helpers'
+import { save } from './helpers'
+import { readEventCache } from './helpers/eventCache'
 
 const EVENTS_PATH = './static/events/'
 const EVENTS = ['Deposit', 'Withdrawal']
@@ -16,6 +17,7 @@ function updateEncrypted(netId) {
 
 function updateCommon(netId) {
   const { tokens } = networkConfig[`netId${netId}`]
+  const failures = []
 
   for (const type of EVENTS) {
     for (const [tokenName, tokenInfo] of Object.entries(tokens)) {
@@ -25,42 +27,40 @@ function updateCommon(netId) {
 
         const filename = `${type.toLowerCase()}s_${netId}_${tokenName}_${instance}.json`
 
-        // Event caches are published atomically as .json.gz by updateEvents.
-        // Never overwrite that canonical artifact from a possibly stale plain
-        // .json file; only validate what the runtime will actually read.
         try {
-          testCommon(netId, type, filename)
+          // Read the canonical compressed artifact directly. loadCachedEvents
+          // swallows missing/corrupt files as an empty cache, which is not a
+          // valid release validation result.
+          const cachedEvents = readEventCache({
+            name: filename,
+            directory: EVENTS_PATH,
+            deployedBlock: networkConfig[`netId${netId}`].deployedBlock
+          })
+          testCommon(type, cachedEvents.events)
         } catch (err) {
           console.error(err.message)
+          failures.push(`${filename}: ${err.message}`)
         }
       }
     }
   }
+  if (failures.length) throw new Error(`Event cache validation failed:\n${failures.join('\n')}`)
 }
 
-function testCommon(netId, type, filename) {
-  const { deployedBlock } = networkConfig[`netId${netId}`]
-
-  const cachedEvents = loadCachedEvents({
-    name: filename,
-    directory: EVENTS_PATH,
-    deployedBlock
-  })
-
-  console.log('cachedEvents', cachedEvents.events.length, type)
-
-  let events = cachedEvents.events
+function testCommon(type, cachedEvents) {
+  console.log('cachedEvents', cachedEvents.length, type)
+  let events = cachedEvents
 
   if (type === 'Withdrawal') {
-    events = uniqBy(cachedEvents.events, 'nullifierHash')
+    events = uniqBy(cachedEvents, 'nullifierHash')
   } else if (type === 'Deposit') {
-    events = cachedEvents.events.filter((e, index) => Number(e.leafIndex) === index)
+    events = cachedEvents.filter((e, index) => Number(e.leafIndex) === index)
   }
 
-  if (events.length !== cachedEvents.events.length) {
+  if (events.length !== cachedEvents.length) {
     console.error('events.length', events.length)
-    console.error('cachedEvents.events.length', cachedEvents.events.length)
-    throw new Error(`Duplicates was detected in ${filename} (${events.length - cachedEvents.events.length})`)
+    console.error('cachedEvents.length', cachedEvents.length)
+    throw new Error(`Duplicates were detected (${events.length - cachedEvents.length})`)
   }
 }
 

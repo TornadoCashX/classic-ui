@@ -92,6 +92,21 @@ describe('withdrawal quote lifecycle', () => {
     expect(state.withdrawalNetworkFee.toString()).toBe('21000')
   })
 
+  test('forwards the expected note identity to the quote builder', async () => {
+    const quote = makeQuote({ fee: '1234' })
+    const payloads = []
+    const { dispatch } = createFeeHarness((payload) => {
+      payloads.push(payload)
+      return Promise.resolve(quote)
+    })
+    const expected = { netId: 1, currency: 'dai', amount: '100' }
+
+    await dispatch('requestWithdrawalQuote', { tx: { to: '0xpool' }, expected })
+
+    expect(payloads).toHaveLength(1)
+    expect(payloads[0]).toEqual({ tx: { to: '0xpool' }, expected })
+  })
+
   test('starting a new request immediately clears the previous quote before it resolves', async () => {
     const oldQuote = makeQuote({ fee: '111', networkFee: '22' })
     const pending = deferred()

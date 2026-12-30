@@ -65,19 +65,25 @@ For detailed explanation on how things work, checkout [Nuxt.js docs](https://nux
 #### NOTE!
 
 `yarn update:events` now publishes both uncompressed JSON and the canonical
-`.json.gz` atomically; runtime and tree scripts can consume the refreshed cache
-immediately without running `yarn update:zip` first. `yarn update:zip` no longer
-recompresses event files from stale plain JSON; it validates those gzip files
-and handles the remaining legacy compressed artifacts.
+`.json.gz` through temporary-file renames, with the gzip artifact published
+last; runtime and tree scripts can consume the refreshed cache immediately
+without running `yarn update:zip` first. The two files are not one filesystem
+transaction, but the served gzip is always a complete old or new snapshot.
+`yarn update:zip` no longer recompresses event files from stale plain JSON; it
+validates those gzip files and handles the remaining legacy compressed artifacts.
 
 `yarn update:events` backfills historical events from The Graph, fetches the recent
 head with an RPC `eth_getLogs` request, and validates the merged result before
-atomically publishing its JSON and gzip artifacts. Deposit caches must match
+publishing its JSON and gzip artifacts via temporary-file renames. Deposit caches must match
 on-chain `nextIndex` and the rebuilt Merkle root must match `getLastRoot` at the
 snapshot block. Missing caches start at the network deployment block. Withdrawal
 caches are rebuilt from the full Graph history on every refresh so holes left by
-old RPC updaters are filled, then merged with previously validated entries for
-indexer-lag tolerance and checked for unique, well-formed records.
+old RPC updaters are filled. Fresh Graph/RPC rows are authoritative and replace
+old cached metadata. If a previously cached withdrawal is absent from the fresh
+Graph result, its successful transaction receipt and pool `Withdrawal` log are
+read through RPC to recover authoritative `to`, `fee`, block and timestamp fields;
+an unavailable receipt/log aborts the refresh. The final set is checked for
+unique, well-formed records.
 
 Optional environment variables for a refresh:
 

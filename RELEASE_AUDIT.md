@@ -64,6 +64,7 @@ This document lists the problems fixed on branch `fix/relayer-fee-consistency` a
 - per-call failure isolation through `allowFailure`;
 - no caching of partial results;
 - both halves and all subsequent chunks are always probed after a rejection, so an unavailable entry at the first or a middle position cannot skip healthy siblings;
+- node-wide transport/rate-limit errors (HTTP 429, timeout, connection failure, gateway/unavailable response) are classified as fatal for that validation pass and stop further chunk calls instead of recursively amplifying requests; unknown rejection/capacity errors still isolate possible poison entries by splitting;
 - cache keys based on the actual relayer identity list rather than list length;
 - in-flight request deduplication and defensive copies of cached results.
 
@@ -161,7 +162,8 @@ The wallet buttons were also simplified so only the real EIP-6963 icon is render
   - Rate-limit and transient errors retry the same range with exponential backoff.
   - A single block that still cannot be fetched is fatal; the updater no longer skips a failed chunk.
 - Reworked `scripts/updateEvents.js`.
-  - Deposits merge from the cached tail. Withdrawals always rebuild from the full Graph history beginning at the deployment block, filling historical holes left by old RPC updaters, and retain previously validated cached entries for indexer-lag tolerance.
+  - Deposits merge from the cached tail. Withdrawals always rebuild from the full Graph history beginning at the deployment block, filling historical holes left by old RPC updaters. Fresh Graph/RPC records are authoritative and replace cached metadata.
+  - If a previously cached withdrawal is absent from the fresh Graph/RPC result, the updater reads its on-chain transaction receipt, requires a successful transaction and matching pool `Withdrawal` event/nullifier, and recovers authoritative `to`, `fee`, block number and block timestamp. Missing receipts/logs abort; stale cached fields never override fresh metadata.
   - A missing gzip cache initializes empty at the deployment block; a corrupt existing gzip aborts instead of being treated as empty.
   - Merges the existing snapshot, Graph historical events, and RPC-tail events.
   - Deduplicates deposits by `leafIndex` and withdrawals by `nullifierHash`; conflicting duplicates abort the update.
@@ -200,11 +202,11 @@ This is intentionally not the full Capability-aware RPC Pool. Once a startup cho
 
 ### 13.1 Verification performed
 
-- The full regression suite passed: 12 suites and 137 tests. This includes the original 15 RPC health and 5 selection-policy tests plus new coverage for stale-note identity, proof/relayer binding, Multicall poison positions, bounded RPC retries, missing/corrupt cache initialization, and canonical gzip publication.
+- The full regression suite passed: 12 suites and 145 tests. This includes the original 15 RPC health and 5 selection-policy tests plus new coverage for stale-note identity, proof/relayer binding, expected-note forwarding before oracle calls, wallet-proof preservation, inherited token-key rejection, Multicall poison positions, node-wide RPC failures without request amplification, bounded RPC retries, missing/corrupt cache initialization, and canonical gzip publication.
 - ESLint on the changed files, `git diff --check`, and the Node 20 `yarn build:lts` production build passed.
 - A live probe through the committed health utility checked PublicNode, SentioRPC, Pocket and dRPC. All four returned the same recent mainnet block and passed the required `eth_call` and `eth_feeHistory` checks. PublicNode, SentioRPC and Pocket were `healthy`; dRPC was `degraded` because its optional priority-fee suggestion failed transiently in that sample. It remained valid and ranked after healthy candidates.
 - Unmeasured `getLogs` and archive-state capabilities stayed `null`. The probe did not submit transactions or change proof/wallet behavior.
-- A live dry run of the hardened updater rebuilt all four mainnet ETH withdrawal histories from deployment through block 26,743,977 (74,395 / 97,590 / 80,868 / 49,728 unique events for 0.1 / 1 / 10 / 100 ETH), with the recent RPC tail and on-chain spent samples passing. The written canonical gzip files loaded through the existing cache reader.
+- A live dry run of the hardened updater rebuilt all four mainnet ETH withdrawal histories from deployment through block 26,744,054. Fresh Graph records were authoritative; 24 / 14 / 7 / 5 cached-only withdrawals for 1 / 10 / 0.1 / 100 ETH were absent from that Graph snapshot and were successfully recovered from verified on-chain receipts/logs. Final unique counts were 74,395 / 97,590 / 80,868 / 49,728 for 0.1 / 1 / 10 / 100 ETH. The recent RPC tail and on-chain spent samples passed, and written canonical gzip files loaded through the existing cache reader.
 - A live incremental ETH deposit run validated four pools against on-chain `nextIndex` and rebuilt MiMC roots through block 26,743,985 and published both artifacts. Dry-run artifacts were written only under `/tmp`.
 
 ## 14. Why mainnet relayers `4.1.6` and `4.1.7` are blocked

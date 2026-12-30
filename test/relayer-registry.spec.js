@@ -170,6 +170,23 @@ describe('RelayerRegister.getValidRelayers', () => {
     expect(result.map((item) => item.ensName)).toContain('relayer24.eth')
   })
 
+  test.each([
+    '429 Too Many Requests',
+    'request timed out',
+    'connection not open on send()',
+    'HTTP 503 Service Unavailable',
+    'NetworkError: Failed to fetch'
+  ])('does not recursively split a node-wide transport failure: %s', async (message) => {
+    const relayers = makeRelayers(45)
+    aggregate3Call.mockRejectedValue(new Error(message))
+    const service = makeService(relayers)
+
+    const result = await service.getValidRelayers(relayers, 'mainnet-tornado')
+
+    expect(result).toEqual([])
+    expect(aggregate3Call).toHaveBeenCalledTimes(1)
+  })
+
   test('cache identity is the relayer list, not merely its length', async () => {
     const firstList = makeRelayers(3, 'alpha')
     const secondList = makeRelayers(3, 'beta')

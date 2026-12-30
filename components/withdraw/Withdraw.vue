@@ -314,6 +314,10 @@ export default {
           // quote displayable or usable.
           this.$store.dispatch('fees/invalidateWithdrawalQuote')
           if (loadGeneration !== this.noteLoadGeneration || withdrawNote !== this.withdrawNote) return
+          if (!withdrawNote) {
+            this.$store.commit('application/SET_WITHDRAW_NOTE', '')
+            return
+          }
           this.isSpent = false
           this.depositsPast = null
           this.depositTxHash = null

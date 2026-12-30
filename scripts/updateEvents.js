@@ -197,6 +197,57 @@ async function validateWithdrawalsOnChain({ web3, address, events, blockNumber }
   }
 }
 
+const WITHDRAWAL_EVENT_ABI = ABI.find((item) => item.type === 'event' && item.name === 'Withdrawal')
+
+/**
+ * A cached withdrawal absent from the fresh Graph result cannot silently win
+ * (possibly corrupt metadata) nor be dropped (Graph may omit a real event).
+ * Recover its authoritative fields from the successful transaction receipt.
+ */
+async function recoverCachedWithdrawalFromReceipt({ web3, address, event }) {
+  let receipt = null
+  for (let attempt = 0; attempt < 4; attempt++) {
+    receipt = await web3.eth.getTransactionReceipt(event.transactionHash).catch(() => null)
+    if (receipt && Array.isArray(receipt.logs)) break
+    await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt))
+  }
+  if (!receipt || !Array.isArray(receipt.logs)) {
+    throw new Error(
+      `Cached withdrawal ${event.transactionHash} is absent from Graph and its receipt is unavailable`
+    )
+  }
+  if (receipt.status === false || receipt.status === '0x0' || Number(receipt.status) === 0) {
+    throw new Error(`Cached withdrawal ${event.transactionHash} has a failed receipt`)
+  }
+  const signature = normalizeHex(web3.eth.abi.encodeEventSignature(WITHDRAWAL_EVENT_ABI))
+  const log = receipt.logs.find((entry) => {
+    if (normalizeHex(entry.address) !== normalizeHex(address)) return false
+    if (!entry.topics || normalizeHex(entry.topics[0]) !== signature) return false
+    try {
+      const decoded = web3.eth.abi.decodeLog(WITHDRAWAL_EVENT_ABI.inputs, entry.data, entry.topics.slice(1))
+      return normalizeHex(decoded.nullifierHash) === normalizeHex(event.nullifierHash)
+    } catch (err) {
+      return false
+    }
+  })
+  if (!log) {
+    throw new Error(
+      `Cached withdrawal ${event.transactionHash} has no matching Withdrawal log for ${event.nullifierHash}`
+    )
+  }
+  const decoded = web3.eth.abi.decodeLog(WITHDRAWAL_EVENT_ABI.inputs, log.data, log.topics.slice(1))
+  const blockNumber = Number(receipt.blockNumber)
+  const block = await web3.eth.getBlock(blockNumber)
+  return {
+    to: decoded.to,
+    fee: String(decoded.fee),
+    timestamp: Number(block.timestamp),
+    nullifierHash: decoded.nullifierHash,
+    blockNumber,
+    transactionHash: log.transactionHash || receipt.transactionHash || event.transactionHash
+  }
+}
+
 async function main(netId, chosenToken, chosenEvent) {
   const { tokens, rpcUrls, deployedBlock } = networkConfig[`netId${netId}`]
   const rpcUrl = process.env.UPDATE_RPC_URL || process.env.CUSTOM_RPC_URL || Object.values(rpcUrls)[0].url
@@ -226,9 +277,8 @@ async function main(netId, chosenToken, chosenEvent) {
         const name = `${eventName.toLowerCase()}s_${netId}_${tokenSymbol}_${denom}.json`
         const cachedEvents = readEventCache({ name, directory: EVENTS_PATH, deployedBlock }).events
         // Withdrawal history is always rebuilt from the Graph's first indexed
-        // block so holes left by older RPC-based updaters are filled in. The
-        // previous validated cache is still unioned below to retain an event
-        // momentarily lagging behind the indexer.
+        // block so holes left by older RPC-based updaters are filled in. Fresh
+        // Graph/RPC data is authoritative; cached rows never override metadata.
         const startBlock = getRefreshStartBlock({ isDeposit, cachedEvents, deployedBlock })
         console.log(
           `\n${name}: cached=${cachedEvents.length}, ${
@@ -262,9 +312,30 @@ async function main(netId, chosenToken, chosenEvent) {
           toBlock: targetBlock,
           parser
         })
-        const merged = isDeposit
-          ? mergeDeposits(cachedEvents, graphEvents, rpcEvents)
-          : mergeWithdrawals(cachedEvents, graphEvents, rpcEvents)
+        let merged
+        if (isDeposit) {
+          merged = mergeDeposits(cachedEvents, graphEvents, rpcEvents)
+        } else {
+          merged = mergeWithdrawals([], graphEvents, rpcEvents)
+          const freshNullifiers = new Set(merged.map((event) => normalizeHex(event.nullifierHash)))
+          const cachedOnly = cachedEvents.filter(
+            (event) => !freshNullifiers.has(normalizeHex(event.nullifierHash))
+          )
+          if (cachedOnly.length) {
+            console.warn(
+              `Graph/RPC rebuild omitted ${cachedOnly.length} cached withdrawals; verifying them from on-chain receipts`
+            )
+          }
+          for (const cachedEvent of cachedOnly) {
+            const recovered = await recoverCachedWithdrawalFromReceipt({
+              web3,
+              address,
+              event: cachedEvent
+            })
+            merged.push(recovered)
+          }
+          merged.sort((a, b) => a.blockNumber - b.blockNumber)
+        }
 
         if (isDeposit) {
           validateDeposits(merged)
